@@ -14,6 +14,7 @@ import '../core/time_codec.dart';
 import '../data/database.dart';
 import 'duration_rules.dart';
 import 'notes_plain_text.dart';
+import 'notification_rules.dart';
 import 'postpone_rules.dart';
 import 'work_hours.dart';
 import 'sequence_naming.dart';
@@ -98,6 +99,8 @@ class ActionDraft {
     this.postponeFlex = 'flexible',
     this.depthLevel,
     this.estimatedMinutes,
+    this.notifications,
+    this.notificationsOff = false,
   });
 
   final String name;
@@ -113,6 +116,11 @@ class ActionDraft {
   final String postponeFlex;
   final String? depthLevel;
   final int? estimatedMinutes;
+
+  /// `actions.notifications` JSON (see `domain/notification_rules.dart`) and
+  /// the mute flag.
+  final String? notifications;
+  final bool notificationsOff;
 }
 
 class DeleteManyUndo {
@@ -201,6 +209,8 @@ class ActionService {
     List<String> metricIds = const [],
     String? planItemId,
     String? planKey,
+    String? notifications,
+    bool notificationsOff = false,
     // A caller-chosen id makes the call idempotent (AI jobs): when a row with
     // that id exists it is returned unchanged.
     String? id,
@@ -239,6 +249,8 @@ class ActionService {
               notesText: Value(notesPlainText(notes)),
               planItemId: Value(planItemId),
               planKey: Value(planKey),
+              notifications: Value(notifications),
+              notificationsOff: Value(notificationsOff),
               createdAt: nowText,
               updatedAt: nowText,
             ),
@@ -272,6 +284,9 @@ class ActionService {
     // Absent = leave the notes as they are (a caller that doesn't know about
     // notes must not wipe them); `Value(null)` clears them.
     Value<String?> notes = const Value.absent(),
+    // Absent = unchanged (callers that do not know about notifications).
+    Value<String?> notifications = const Value.absent(),
+    Value<bool> notificationsOff = const Value.absent(),
   }) async {
     final cleanedName = requireName(name, what: 'action name');
     final nowText = dateTimeToDb(DateTime.now())!;
@@ -285,6 +300,8 @@ class ActionService {
         startAt: Value(dateTimeToDb(startAt)),
         endAt: Value(dateTimeToDb(endAt)),
         isAllDay: Value(isAllDay),
+        notifications: notifications,
+        notificationsOff: notificationsOff,
         notes: notes,
         // Derived search text kept in step with the notes (absent = untouched).
         notesText: notes.present
@@ -952,6 +969,8 @@ class ActionService {
               // The whole description carries over as it is (ticks kept).
               notes: Value(source.notes),
               notesText: Value(source.notesText),
+              notifications: Value(source.notifications),
+              notificationsOff: Value(source.notificationsOff),
               createdAt: nowText,
               updatedAt: nowText,
             ),
@@ -1332,6 +1351,8 @@ class ActionService {
       estimatedMinutes: a.estimatedMinutes,
       notes: a.notes,
       metricIds: a.metricIds,
+      notifications: a.notifications,
+      notificationsOff: a.notificationsOff,
     );
     await _applyTemplateBlocks(id, payload);
     return id;
@@ -1428,6 +1449,8 @@ class ActionService {
         countableActivityId: activityId,
         notes: a.notes,
         metricIds: a.metricIds,
+        notifications: a.notifications,
+        notificationsOff: a.notificationsOff,
       );
       await _applyTemplateBlocks(id, payload);
 
@@ -1575,6 +1598,8 @@ class ActionService {
       metricIds: d.metricIds,
       planItemId: planItemId,
       planKey: planKey,
+      notifications: d.notifications,
+      notificationsOff: d.notificationsOff,
     );
     await setDiaryBlocks(id, d.diaryBlocks);
     return id;
@@ -1639,6 +1664,8 @@ class ActionService {
       postponeFlex: a.postponeFlex,
       depthLevel: a.depthLevel,
       estimatedMinutes: a.estimatedMinutes,
+      notifications: a.notifications,
+      notificationsOff: a.notificationsOff,
     );
   }
 
@@ -1669,6 +1696,8 @@ class ActionService {
       int? estimatedMinutes,
       String? notes,
       List<String> metricIds,
+      String? notifications,
+      bool notificationsOff,
     })
   >
   _templateArgs(Map<String, dynamic> payload) async {
@@ -1688,6 +1717,10 @@ class ActionService {
       estimatedMinutes: payload['estimatedMinutes'] as int?,
       notes: payload['notes'] as String?,
       metricIds: metricIds,
+      notifications: encodeNotifications(
+        decodeNotifications(payload['notifications'] as String?),
+      ),
+      notificationsOff: payload['notificationsOff'] as bool? ?? false,
     );
   }
 }

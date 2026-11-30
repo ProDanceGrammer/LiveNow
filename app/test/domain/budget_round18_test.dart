@@ -106,6 +106,41 @@ void main() {
       expect([for (final x in a) x.title], ['acc x', 'acc y', 'No account']);
     });
 
+    test('date, then action: days in sort order, "No action" last in a day', () {
+      TxRowView r(String id, int day, String? action) => TxRowView(
+        id: id,
+        name: id,
+        categoryId: null,
+        categoryName: '',
+        accountId: null,
+        actionName: action ?? '',
+        linked: action != null,
+        actionId: action,
+        date: DateTime.utc(2026, 10, day),
+        amount: -1,
+      );
+      // Sorted newest first: day 2 (no action, a, b), then day 1 (a again).
+      final g = groupTransactionRows([
+        r('1', 2, null),
+        r('2', 2, 'a'),
+        r('3', 2, 'b'),
+        r('4', 2, 'a'),
+        r('5', 1, 'a'),
+      ], TxGroupBy.dateAction, dayKey: (d) => 'D${d.day}');
+      expect([for (final x in g) x.key], ['d:D2', 'd:D1']);
+      expect(g.first.ids, ['1', '2', '3', '4']);
+      expect([for (final c in g.first.children) c.key], [
+        'd:D2|a',
+        'd:D2|b',
+        'd:D2|',
+      ]);
+      expect(g.first.children.first.ids, ['2', '4']);
+      expect(g.first.children.last.title, 'No action');
+      // The same action on another day is a separate child.
+      expect(g.last.children.single.key, 'd:D1|a');
+      expect(g.last.children.single.ids, ['5']);
+    });
+
     test('none = one untitled group; nothing = no groups', () {
       final g = groupTransactionRows(rows, TxGroupBy.none);
       expect(g, hasLength(1));

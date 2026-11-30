@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../data/database.dart';
 import '../../domain/growth_rules.dart';
+import '../../domain/name_sort.dart';
 import '../dialog_stack.dart';
 import '../providers.dart';
 import '../theme/glass_theme.dart';
@@ -32,8 +33,8 @@ class MetricPicker extends ConsumerWidget {
   /// Longer explanation shown as a tooltip on the heading.
   final String? labelTooltip;
 
-  /// Offers "New…": creates a growth direction in its own dialog and adds it
-  /// to the selection.
+  /// Offers "+ New growth direction…" as the first row of the search dialog:
+  /// creates a growth direction in its own dialog and ticks it.
   final bool allowCreate;
 
   const MetricPicker({
@@ -106,9 +107,10 @@ class MetricPicker extends ConsumerWidget {
     final chosen = [
       for (final id in selectedIds)
         if (byId[id] != null) byId[id]!,
-    ]..sort((a, b) => a.name.compareTo(b.name));
+    ]..sort((a, b) => compareIgnoringEmoji(a.name, b.name));
 
     Future<void> openSearch() async {
+      final canCreate = allowCreate && openStackedDialogCount < 3;
       final result = await showStackedDialog<Set<String>>(
         context: context,
         builder: (_) => _MetricSearchDialog(
@@ -117,17 +119,12 @@ class MetricPicker extends ConsumerWidget {
               if (m.id != excludeId) m,
           ],
           initial: selectedIds,
+          onCreate: canCreate ? () => GrowthDirectionDialog.show(context) : null,
         ),
       );
       if (result != null) onChanged(result);
     }
 
-    Future<void> createNew() async {
-      final id = await GrowthDirectionDialog.show(context);
-      if (id != null) onChanged({...selectedIds, id});
-    }
-
-    final canCreate = allowCreate && openStackedDialogCount < 3;
     final hasHeader = label.isNotEmpty;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -152,14 +149,6 @@ class MetricPicker extends ConsumerWidget {
                 visualDensity: VisualDensity.compact,
                 onPressed: openSearch,
               ),
-              if (canCreate)
-                IconButton(
-                  key: const ValueKey('metric-picker-new'),
-                  icon: const Icon(Icons.library_add_outlined),
-                  tooltip: 'New growth direction…',
-                  visualDensity: VisualDensity.compact,
-                  onPressed: createNew,
-                ),
             ],
           ),
           const SizedBox(height: 4),
@@ -198,13 +187,6 @@ class MetricPicker extends ConsumerWidget {
                 label: Text('Add…', style: textStyle),
                 onPressed: openSearch,
               ),
-              if (canCreate)
-                TextButton.icon(
-                  key: const ValueKey('metric-picker-new'),
-                  icon: const Icon(Icons.library_add_outlined),
-                  label: const Text('New…'),
-                  onPressed: createNew,
-                ),
             ],
           ),
       ],
@@ -217,10 +199,15 @@ class _MetricSearchDialog extends StatefulWidget {
   final Set<String> initial;
   final String title;
 
+  /// When set, a pinned first row "+ New growth direction…" runs it; the id it
+  /// returns is ticked and the dialog closes with the selection.
+  final Future<String?> Function()? onCreate;
+
   const _MetricSearchDialog({
     required this.metrics,
     required this.initial,
     this.title = 'Choose growth directions',
+    this.onCreate,
   });
 
   @override
@@ -236,11 +223,18 @@ class _MetricSearchDialogState extends State<_MetricSearchDialog> {
     return '${m.kind} · ${m.timeWindow} · target ${_num(m.target)}';
   }
 
+  Future<void> _create() async {
+    final id = await widget.onCreate!();
+    if (id == null || !mounted) return;
+    Navigator.of(context).pop({..._selected, id});
+  }
+
   @override
   Widget build(BuildContext context) {
     // By name; whole-word matches of the typed text first, then the rest.
     final shown = rankMatches(
-      [...widget.metrics]..sort((a, b) => a.name.compareTo(b.name)),
+      [...widget.metrics]
+        ..sort((a, b) => compareIgnoringEmoji(a.name, b.name)),
       _query,
       (m) => [m.name],
     );
@@ -260,6 +254,13 @@ class _MetricSearchDialogState extends State<_MetricSearchDialog> {
               ),
               onChanged: (v) => setState(() => _query = v),
             ),
+            if (widget.onCreate != null)
+              ListTile(
+                key: const ValueKey('metric-picker-new'),
+                dense: true,
+                title: const Text('+ New growth direction…'),
+                onTap: _create,
+              ),
             Expanded(
               child: shown.isEmpty
                   ? const Center(child: Text('No matching directions.'))

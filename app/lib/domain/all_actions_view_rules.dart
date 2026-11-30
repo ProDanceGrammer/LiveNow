@@ -2,6 +2,7 @@ import '../data/queries.dart';
 import 'date_range_filter.dart';
 import 'duration_rules.dart';
 import 'search_match.dart';
+import 'name_sort.dart';
 
 /// Pure sort / filter / search rules of the All Actions list (the UI in
 /// `ui/views/all_actions_view.dart` only edits these values).
@@ -202,7 +203,7 @@ int _compareOn(
 
   switch (key.field) {
     case SortField.name:
-      return dir(a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+      return dir(compareIgnoringEmoji(a.name, b.name));
     case SortField.start:
       return nullsLast<DateTime>(a.startAt, b.startAt);
     case SortField.end:

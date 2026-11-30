@@ -345,6 +345,13 @@ void main() {
     });
   });
 
+  test('the NOW magnet edge is the whole minute of now', () {
+    expect(
+      nowMagnetEdge(DateTime.utc(2026, 11, 27, 14, 37, 23, 456)),
+      DateTime.utc(2026, 11, 27, 14, 37),
+    );
+  });
+
   group('snapToNeighbours (the magnet)', () {
     CalendarSchedule sched(DateTime s, DateTime e) => (startAt: s, endAt: e);
     final edges = [u(10, 7), u(10, 8), u(10, 9, 30)]; // 10:00, 11:00, 12:30 local

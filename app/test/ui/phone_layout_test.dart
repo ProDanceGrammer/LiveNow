@@ -150,7 +150,11 @@ void main() {
     check('Actions/Current');
     await tapText(tester, 'Calendar');
     check('Actions/Calendar');
-    // The Calendar is full screen on a phone: bring the menus back.
+    // The Calendar opens with the app menus; full screen only comes from the
+    // header's toggle, and the toggle brings the menus back.
+    expect(find.byKey(const ValueKey('phone-nav')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('calendar-full-toggle')));
+    await settle(tester);
     expect(find.byKey(const ValueKey('phone-nav')), findsNothing);
     await tester.tap(find.byKey(const ValueKey('calendar-full-toggle')));
     await settle(tester);

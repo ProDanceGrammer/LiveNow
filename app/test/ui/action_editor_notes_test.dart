@@ -5,7 +5,10 @@ import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:timezone/timezone.dart' as tz;
+import 'package:livenow/core/settings.dart';
 import 'package:livenow/data/database.dart';
+import 'package:livenow/domain/postpone_rules.dart';
 import 'package:livenow/ui/providers.dart';
 import 'package:livenow/ui/widgets/action_editor.dart';
 import 'package:livenow/ui/widgets/notes_editor.dart';
@@ -134,6 +137,90 @@ void main() {
     await teardown(tester);
   });
 
+  testWidgets('What is done lists everything since the previous same action', (
+    tester,
+  ) async {
+    setup(tester);
+    initPostponeTimeZoneData();
+    final loc = tz.getLocation(AppSettings.timeZoneName);
+    // "Friday" 10:00 UTC, ten days back; the Monday Daily is 72 h later.
+    final n = DateTime.now().toUtc().subtract(const Duration(days: 10));
+    final fri = DateTime.utc(n.year, n.month, n.day, 10);
+    DateTime at(int hours, [int minutes = 0]) =>
+        fri.add(Duration(hours: hours, minutes: minutes));
+    final sun = tz.TZDateTime.from(at(48), loc);
+    final sunMidnight = tz.TZDateTime(loc, sun.year, sun.month, sun.day).toUtc();
+
+    late String mondayId;
+    late List<String> expected;
+    await tester.runAsync(() async {
+      final c = ProviderContainer(
+        overrides: [databaseProvider.overrideWithValue(db)],
+      );
+      final svc = c.read(actionServiceProvider);
+      Future<String> make(
+        String name,
+        DateTime start, {
+        DateTime? end,
+        bool allDay = false,
+        String? blocks,
+      }) async {
+        final id = await svc.createAction(
+          name: name,
+          startAt: start,
+          endAt: end,
+          isAllDay: allDay,
+        );
+        if (blocks != null) {
+          await (db.update(db.actionsTable)..where((t) => t.id.equals(id)))
+              .write(ActionsTableCompanion(resultNote: Value(blocks)));
+        }
+        return id;
+      }
+
+      await make('Daily call', at(0), end: at(1), blocks: 'KBT');
+      final fix = await make('[KBT:CS-1] Fix bug', at(28), end: at(29));
+      final deploy = await make('[KBT] Deploy', sunMidnight, allDay: true);
+      final review = await make(
+        '[KBT:CS-2] Review',
+        at(0, 30),
+        end: at(2),
+      );
+      await make('daily CALL', at(5), end: at(6), blocks: 'Other');
+      mondayId = await make('Daily call', at(72), end: at(73), blocks: 'kbt');
+      expected = [fix, deploy, review];
+    });
+    final row = (await tester.runAsync(
+      () => (db.select(
+        db.actionsTable,
+      )..where((t) => t.id.equals(mondayId))).getSingle(),
+    ))!;
+
+    await open(tester, existing: row);
+    await expandNotes(tester);
+    await tester.tap(find.byKey(const ValueKey('diary-transfer')));
+    for (var i = 0; i < 6; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 200)),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+
+    expect(notesText(tester), contains('What is done?'));
+    // Group tags are top-level lines; the sentences sit in nested items.
+    for (final tag in ['[KBT:CS-1]', '[KBT:CS-2]', '[KBT]']) {
+      expect(notesText(tester), contains(tag));
+    }
+    expect(find.textContaining('from '), findsOneWidget); // the toast's window
+    final deps = (await tester.runAsync(
+      () => (db.select(
+        db.actionDependenciesTable,
+      )..where((t) => t.successorId.equals(mondayId))).get(),
+    ))!;
+    expect({for (final d in deps) d.predecessorId}, expected.toSet());
+    await teardown(tester);
+  });
+
   testWidgets('the expand toggle sits right of the What-is-done icon', (
     tester,
   ) async {
@@ -220,7 +307,7 @@ void main() {
     setup(tester);
     final row = await seed(tester, notes: _json1);
     await open(tester, existing: row);
-    expect(find.text('Manual parameters'), findsOneWidget);
+    expect(find.text('Connected actions'), findsOneWidget);
     final stateBefore = tester.state(find.byType(NotesEditor));
 
     editor(tester).onToggleExpand!();
@@ -230,7 +317,7 @@ void main() {
     // Cancel / Save are hidden; Save moves into the notes toolbar; the dialog
     // has no insets and no rounding.
     expect(find.widgetWithText(TextFormField, 'Task'), findsNothing);
-    expect(find.text('Manual parameters'), findsNothing);
+    expect(find.text('Connected actions'), findsNothing);
     expect(find.text('Connected actions'), findsNothing);
     expect(find.text('Edit action'), findsNothing);
     expect(find.text('Cancel'), findsNothing);
@@ -248,7 +335,7 @@ void main() {
     editor(tester).onToggleExpand!();
     await tester.pump(const Duration(milliseconds: 400));
     expect(editor(tester).expanded, isFalse);
-    expect(find.text('Manual parameters'), findsOneWidget);
+    expect(find.text('Connected actions'), findsOneWidget);
     expect(find.widgetWithText(TextFormField, 'Task'), findsOneWidget);
     expect(find.text('Cancel'), findsOneWidget);
     expect(tester.state(find.byType(NotesEditor)), same(stateBefore));
@@ -409,12 +496,12 @@ void main() {
     await open(tester, existing: row);
     editor(tester).onToggleExpand!();
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('Manual parameters'), findsNothing);
+    expect(find.text('Connected actions'), findsNothing);
     await tester.tap(find.text('Notes'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.byType(NotesEditor), findsNothing);
-    expect(find.text('Manual parameters'), findsOneWidget);
+    expect(find.text('Connected actions'), findsOneWidget);
     await teardown(tester);
   });
 
@@ -445,7 +532,7 @@ void main() {
     final before = pageScroll().position.pixels;
     // The page can still move further down.
     final room = pageScroll().position.maxScrollExtent - before;
-    expect(room, greaterThan(20));
+    expect(room, greaterThan(10));
     // Drag up INSIDE the notes box, far more than the note can scroll: the
     // editor reaches its end and hands the rest to the page.
     for (var i = 0; i < 24; i++) {

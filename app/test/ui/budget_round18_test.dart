@@ -158,9 +158,24 @@ void main() {
           w.key is ValueKey<String> &&
           (w.key as ValueKey<String>).value.startsWith('tx-group-header-'),
     );
+    // Default "Date, then action": folding the day hides every row below it.
     await tester.tap(key.first);
     await settle(tester);
-    // The first group is the action's (newest first): its row is hidden.
+    expect(find.byKey(ValueKey('budget-tx-$txBread')), findsNothing);
+    expect(find.byKey(ValueKey('budget-tx-$txPlain')), findsNothing);
+    await tester.tap(key.first);
+    await settle(tester);
+    expect(find.byKey(ValueKey('budget-tx-$txBread')), findsOneWidget);
+    // A folded action hides only its own rows.
+    final action = find.byWidgetPredicate(
+      (w) =>
+          w.key is ValueKey<String> &&
+          (w.key as ValueKey<String>).value.startsWith('tx-group-header-d:') &&
+          (w.key as ValueKey<String>).value.contains('|') &&
+          !(w.key as ValueKey<String>).value.endsWith('|'),
+    );
+    await tester.tap(action.first);
+    await settle(tester);
     expect(
       find.byKey(ValueKey('budget-tx-$txBread')).evaluate().length +
           find.byKey(ValueKey('budget-tx-$txPlain')).evaluate().length,
@@ -172,7 +187,9 @@ void main() {
   testWidgets('the edit dialog shows three amounts, the categories icon, delete '
       'and "use the category name"', (tester) async {
     await pump(tester);
-    await tester.tap(find.byKey(ValueKey('budget-tx-$txPlain')));
+    await tester.tapAt(
+      tester.getTopLeft(find.byKey(ValueKey('budget-tx-$txPlain'))) + const Offset(40, 12),
+    );
     await settle(tester);
     expect(find.byKey(const ValueKey('tx-delete')), findsOneWidget);
     expect(find.byIcon(Icons.category_outlined), findsNothing);

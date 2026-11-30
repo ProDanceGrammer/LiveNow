@@ -132,4 +132,180 @@ void main() {
           isNull);
     });
   });
+
+  group('sameDiaryKey', () {
+    test('ignores case, [#n] prefix and Blocks order/case', () {
+      final k = sameDiaryKey('Daily call', 'KBT, Target:Jeremy');
+      expect(sameDiaryKey('[#2] daily CALL', 'target:jeremy kbt'), k);
+      expect(sameDiaryKey('Daily call', 'KBT'), isNot(k));
+      expect(sameDiaryKey('Daily call', null), sameDiaryKey('Daily call', ''));
+      expect(sameDiaryKey('Weekly call', 'KBT, Target:Jeremy'), isNot(k));
+    });
+  });
+
+  group('diaryWindow', () {
+    late final tz.Location loc;
+    setUpAll(() => loc = tz.getLocation(AppSettings.timeZoneName));
+    const monFri = {1, 2, 3, 4, 5};
+    final fri10 = DateTime.utc(2026, 10, 9, 7); // 10:00 Istanbul
+    final fri11 = DateTime.utc(2026, 10, 9, 8);
+    final mon10 = DateTime.utc(2026, 10, 12, 7);
+
+    test('Friday 10-11 to Monday 10:00', () {
+      final w = diaryWindow(
+        selfStart: mon10,
+        now: DateTime.utc(2026, 10, 20),
+        previous: DiaryPrevious(startAt: fri10, endAt: fri11),
+        weekdays: monFri,
+        location: loc,
+      )!;
+      expect(w.startUtc, fri11);
+      expect(w.endUtc, mon10);
+      expect(w.fromPrevious, isTrue);
+    });
+
+    test('capped at 14 days', () {
+      final old = DateTime.utc(2026, 8, 1, 7);
+      final w = diaryWindow(
+        selfStart: mon10,
+        now: mon10,
+        previous: DiaryPrevious(
+          startAt: old,
+          endAt: old.add(const Duration(hours: 1)),
+        ),
+        weekdays: monFri,
+        location: loc,
+      )!;
+      expect(w.startUtc, mon10.subtract(const Duration(days: 14)));
+    });
+
+    test('no previous: the previous working day', () {
+      final w = diaryWindow(
+        selfStart: mon10,
+        now: mon10,
+        previous: null,
+        weekdays: monFri,
+        location: loc,
+      )!;
+      expect(w.fromPrevious, isFalse);
+      expect(w.startUtc, DateTime.utc(2026, 10, 8, 21));
+      expect(w.endUtc, DateTime.utc(2026, 10, 9, 21));
+    });
+
+    test('no previous and no working day: null', () {
+      expect(
+        diaryWindow(
+          selfStart: mon10,
+          now: mon10,
+          previous: null,
+          weekdays: const {},
+          location: loc,
+        ),
+        isNull,
+      );
+    });
+
+    test('previous without an end lasts its default length', () {
+      final w = diaryWindow(
+        selfStart: mon10,
+        now: mon10,
+        previous: DiaryPrevious(startAt: fri10),
+        weekdays: monFri,
+        location: loc,
+      )!;
+      expect(w.startUtc, fri10.add(const Duration(hours: 1)));
+      final w2 = diaryWindow(
+        selfStart: mon10,
+        now: mon10,
+        previous: DiaryPrevious(startAt: fri10, legacyMinutes: 30),
+        weekdays: monFri,
+        location: loc,
+      )!;
+      expect(w2.startUtc, fri10.add(const Duration(minutes: 30)));
+    });
+
+    test('previous overlapping this action uses its start', () {
+      final w = diaryWindow(
+        selfStart: mon10,
+        now: mon10,
+        previous: DiaryPrevious(
+          startAt: DateTime.utc(2026, 10, 12, 6),
+          endAt: DateTime.utc(2026, 10, 12, 8),
+        ),
+        weekdays: monFri,
+        location: loc,
+      )!;
+      expect(w.startUtc, DateTime.utc(2026, 10, 12, 6));
+      expect(w.endUtc, mon10);
+    });
+
+    test('unscheduled self ends at now', () {
+      final now = DateTime.utc(2026, 10, 13, 9);
+      final w = diaryWindow(
+        selfStart: null,
+        now: now,
+        previous: DiaryPrevious(startAt: fri10, endAt: fri11),
+        weekdays: monFri,
+        location: loc,
+      )!;
+      expect(w.endUtc, now);
+    });
+  });
+
+  group('touchesWindow', () {
+    late final tz.Location loc;
+    setUpAll(() => loc = tz.getLocation(AppSettings.timeZoneName));
+    final ws = DateTime.utc(2026, 10, 9, 8); // Fri 11:00 Istanbul
+    final we = DateTime.utc(2026, 10, 12, 7); // Mon 10:00 Istanbul
+
+    bool t(DateTime? s, DateTime? e, {bool allDay = false}) => touchesWindow(
+      startAt: s,
+      endAt: e,
+      isAllDay: allDay,
+      windowStart: ws,
+      windowEnd: we,
+      location: loc,
+    );
+
+    test('ending exactly at the window start is out', () {
+      expect(t(DateTime.utc(2026, 10, 9, 7), ws), isFalse);
+    });
+    test('spanning the start is in', () {
+      expect(t(DateTime.utc(2026, 10, 9, 7), DateTime.utc(2026, 10, 9, 9)),
+          isTrue);
+    });
+    test('running at the window end is in; starting at it is out', () {
+      expect(t(DateTime.utc(2026, 10, 12, 6), DateTime.utc(2026, 10, 12, 9)),
+          isTrue);
+      expect(t(we, DateTime.utc(2026, 10, 12, 9)), isFalse);
+    });
+    test('no end uses the default length', () {
+      expect(t(DateTime.utc(2026, 10, 9, 7, 30), null), isTrue);
+      expect(t(DateTime.utc(2026, 10, 9, 5), null), isFalse);
+    });
+    test('all-day by its Istanbul day', () {
+      // Saturday 10th, stored as its midnight in Istanbul.
+      expect(t(DateTime.utc(2026, 10, 9, 21), null, allDay: true), isTrue);
+      // Monday 12th starts 00:00 < 10:00: in.
+      expect(t(DateTime.utc(2026, 10, 11, 21), null, allDay: true), isTrue);
+      // Tuesday: out.
+      expect(t(DateTime.utc(2026, 10, 12, 21), null, allDay: true), isFalse);
+      // Friday: its day touches the window (ends after 11:00).
+      expect(t(DateTime.utc(2026, 10, 8, 21), null, allDay: true), isTrue);
+      // Thursday: out.
+      expect(t(DateTime.utc(2026, 10, 7, 21), null, allDay: true), isFalse);
+    });
+  });
+
+  test('diaryWindowLabel', () {
+    final loc = tz.getLocation(AppSettings.timeZoneName);
+    expect(
+      diaryWindowLabel(
+        DateTime.utc(2026, 10, 9, 8),
+        DateTime.utc(2026, 10, 12, 7),
+        loc,
+      ),
+      'from Fri 09.10 11:00 to Mon 12.10 10:00',
+    );
+  });
 }

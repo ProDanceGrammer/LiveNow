@@ -18,6 +18,7 @@ import '../../domain/chain_schedule.dart';
 import '../../domain/dependency_service.dart';
 import '../../domain/duration_rules.dart';
 import '../../domain/form_schedule.dart';
+import '../../domain/notification_rules.dart';
 import '../../domain/postpone_rules.dart' show ActionSchedule;
 import '../dialog_back.dart';
 import '../dialog_stack.dart';
@@ -25,18 +26,19 @@ import '../layout.dart';
 import '../notch_side.dart';
 import '../open_entity.dart';
 import '../providers.dart';
+import '../time_format.dart';
 import '../sync_providers.dart';
 import '../undo.dart';
 import 'action_budget_section.dart';
 import 'action_picker_dialog.dart';
-import 'activity_picker_dialog.dart';
 import 'action_tile.dart' show formatUrgency;
 import 'app_toast.dart';
 import 'glass_icon_tile.dart' show GlassHue;
-import 'date_time_field.dart';
 import 'form_actions.dart' show fillForm;
 import 'metric_picker.dart';
 import 'notes_document.dart';
+import 'notifications_control.dart';
+import 'quick_time_edit_dialog.dart';
 import 'notes_editor.dart';
 import 'what_is_done_button.dart';
 import 'param_icons.dart';
@@ -57,6 +59,9 @@ class ActionEditorDraft {
     required this.notes,
     required this.postponeFlex,
     required this.depthLevel,
+    this.notifications = const [],
+    this.notificationsOff = false,
+    this.diaryBlocks,
   });
 
   final String name;
@@ -69,6 +74,9 @@ class ActionEditorDraft {
   final String? notes;
   final String postponeFlex;
   final String? depthLevel;
+  final List<NotificationEntry> notifications;
+  final bool notificationsOff;
+  final String? diaryBlocks;
 }
 
 /// Create/edit dialog for a single action: core fields, metric links, and
@@ -157,6 +165,12 @@ class _ActionEditorDialogState extends ConsumerState<ActionEditorDialog>
   bool _done = false;
   Set<String> _selectedMetricIds = {};
   String? _countableActivityId;
+  List<NotificationEntry> _notifications = [];
+  bool _notificationsOff = false;
+
+  /// The "What is done?" Blocks codes a template gave this NEW action (written
+  /// right after it is created).
+  String? _diaryBlocks;
   String? _notes;
   bool _notesOpen = false; // the Notes section (tile) is open
   bool _notesExpanded = false; // the editor's wide "Expand" mode
@@ -237,19 +251,7 @@ class _ActionEditorDialogState extends ConsumerState<ActionEditorDialog>
     }
     _selectedMetricIds = {...widget.initialMetricIds};
     final pre = widget.initialDraft;
-    if (existing == null && pre != null) {
-      _nameController.text = pre.name;
-      _startAt = pre.startAt ?? widget.initialStart;
-      _endAt = pre.endAt ?? widget.initialEnd;
-      _isAllDay = pre.isAllDay;
-      _notes = pre.notes;
-      _notesOpen =
-          _notes != null && !notesDocumentIsEmpty(notesDocumentFromJson(_notes));
-      _countableActivityId = pre.countableActivityId;
-      _postponeFlex = pre.postponeFlex;
-      _depthLevel = pre.depthLevel;
-      _selectedMetricIds = {...pre.metricIds, ...widget.initialMetricIds};
-    }
+    if (existing == null && pre != null) _applyDraft(pre);
 
     if (existing != null) {
       _postponeFlex = existing.postponeFlex;
@@ -259,6 +261,8 @@ class _ActionEditorDialogState extends ConsumerState<ActionEditorDialog>
       _isAllDay = existing.isAllDay;
       _done = existing.done;
       _countableActivityId = existing.countableActivityId;
+      _notifications = decodeNotifications(existing.notifications);
+      _notificationsOff = existing.notificationsOff;
 
       // A one-shot query, not `ref.read(metricIdsOfProvider(..).future)`:
       // nothing listens to that auto-dispose provider, so Riverpod can
@@ -301,6 +305,9 @@ class _ActionEditorDialogState extends ConsumerState<ActionEditorDialog>
           !notesDocumentIsEmpty(notesDocumentFromJson(_notes));
       _postponeFlex = d.postponeFlex;
       _depthLevel = d.depthLevel;
+      _notifications = [...d.notifications];
+      _notificationsOff = d.notificationsOff;
+      _diaryBlocks = d.diaryBlocks;
     }
     if (existing == null) {
       _baselineMetricIds = {
@@ -308,6 +315,56 @@ class _ActionEditorDialogState extends ConsumerState<ActionEditorDialog>
         ...widget.initialMetricIds,
       };
     }
+  }
+
+  /// Fills the form of a NEW action from what a template gives it (also used at
+  /// start-up). [keepName]: a name already typed stays.
+  void _applyDraft(ActionDraft pre, {bool keepName = false}) {
+    if (!keepName) _nameController.text = pre.name;
+    _startAt = pre.startAt ?? widget.initialStart;
+    _endAt = pre.endAt ?? widget.initialEnd;
+    _isAllDay = pre.isAllDay;
+    _notes = pre.notes;
+    _notesOpen =
+        _notes != null && !notesDocumentIsEmpty(notesDocumentFromJson(_notes));
+    _countableActivityId = pre.countableActivityId;
+    _postponeFlex = pre.postponeFlex;
+    _depthLevel = pre.depthLevel;
+    _selectedMetricIds = {...pre.metricIds, ...widget.initialMetricIds};
+    _notifications = decodeNotifications(pre.notifications);
+    _notificationsOff = pre.notificationsOff;
+    _diaryBlocks = pre.diaryBlocks;
+  }
+
+  /// "Use from template" under Name: the picked template fills this NEW form.
+  /// A name already typed stays and so do the directions and notes already
+  /// chosen; the start stays too (the template only decides the length, or the
+  /// day for an all-day template). Nothing is written until Save.
+  Future<void> _useTemplate() async {
+    final overlay = rootOverlayOf(context);
+    final service = ref.read(actionServiceProvider);
+    final templateId = await TemplatePickerDialog.show(context);
+    if (templateId == null || !mounted) return;
+    final ActionDraft draft;
+    try {
+      draft = await service.templateDraft(
+        templateId,
+        startUtc: _startAt ?? DateTime.now().toUtc(),
+      );
+    } on StateError catch (e) {
+      showInfoToast(overlay, e.message);
+      return;
+    }
+    if (!mounted) return;
+    final keepName = _nameController.text.trim().isNotEmpty;
+    final metricsBefore = {..._selectedMetricIds};
+    final notesBefore = _notes;
+    setState(() {
+      _applyDraft(draft, keepName: keepName);
+      _selectedMetricIds = {..._selectedMetricIds, ...metricsBefore};
+      if (draft.notes == null) _notes = notesBefore;
+    });
+    if (_notes != notesBefore) _notesKey.currentState?.replaceDocument(_notes);
   }
 
   @override
@@ -331,6 +388,18 @@ class _ActionEditorDialogState extends ConsumerState<ActionEditorDialog>
     if (_startAt != start || _endAt != end) return true;
     if (_isAllDay != (base?.isAllDay ?? pre?.isAllDay ?? false)) return true;
     if (_notes != (base == null ? pre?.notes : base.notes)) return true;
+    if (encodeNotifications(_notifications) !=
+        encodeNotifications(
+          decodeNotifications(
+            base == null ? pre?.notifications : base.notifications,
+          ),
+        )) {
+      return true;
+    }
+    if (_notificationsOff !=
+        (base?.notificationsOff ?? pre?.notificationsOff ?? false)) {
+      return true;
+    }
     if (_countableActivityId !=
         (base == null ? pre?.countableActivityId : base.countableActivityId)) {
       return true;
@@ -353,6 +422,9 @@ class _ActionEditorDialogState extends ConsumerState<ActionEditorDialog>
             notes: _notes,
             postponeFlex: _postponeFlex,
             depthLevel: _depthLevel,
+            notifications: [..._notifications],
+            notificationsOff: _notificationsOff,
+            diaryBlocks: _diaryBlocks,
           )
         : null;
     final existing = _seen ?? widget.existing;
@@ -561,15 +633,28 @@ class _ActionEditorDialogState extends ConsumerState<ActionEditorDialog>
                   Visibility(
                     visible: !expanded,
                     maintainState: true,
-                    child: TextFormField(
-                      controller: _nameController,
-                      // A hint (not a label) so the word disappears once filled.
-                      decoration: const InputDecoration(hintText: 'Name'),
-                      autofocus: true,
-                      // Enter = the Save button.
-                      textInputAction: TextInputAction.done,
-                      onFieldSubmitted: (_) => _save(),
-                      validator: nameFieldError,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        TextFormField(
+                          controller: _nameController,
+                          // A hint (not a label) so the word disappears once
+                          // filled.
+                          decoration: const InputDecoration(hintText: 'Name'),
+                          autofocus: true,
+                          // Enter = the Save button.
+                          textInputAction: TextInputAction.done,
+                          onFieldSubmitted: (_) => _save(),
+                          validator: nameFieldError,
+                        ),
+                        if (_id == null)
+                          TextButton.icon(
+                            key: const ValueKey('editor-use-template'),
+                            icon: const Icon(Icons.copy_all_outlined, size: 18),
+                            label: const Text('Use from template'),
+                            onPressed: _useTemplate,
+                          ),
+                      ],
                     ),
                   ),
                   Visibility(
@@ -697,13 +782,6 @@ class _ActionEditorDialogState extends ConsumerState<ActionEditorDialog>
   /// Everything between the Name field and Notes: the button row, the
   /// schedule, time tracking, urgency and the growth directions.
   Widget _buildTopSections(BuildContext context) {
-    final duration = formatDuration(
-      computeActionDuration(
-        startAt: _startAt,
-        endAt: _endAt,
-        legacyEstimatedMinutes: widget.existing?.estimatedMinutes,
-      ),
-    );
     final chain = _chainSpecs();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -775,38 +853,47 @@ class _ActionEditorDialogState extends ConsumerState<ActionEditorDialog>
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // Row 1: Start, End, Duration (fixed).
-              Wrap(
-                spacing: 16,
-                runSpacing: 0,
-                crossAxisAlignment: WrapCrossAlignment.center,
+              // Row 1: the schedule on one line; tapping it opens the same
+              // two-row time editor as the Current board (form state only).
+              Row(
                 children: [
-                  DateTimeField(
-                    label: 'Start',
-                    value: _startAt,
-                    includeTime: !_isAllDay,
-                    onChanged: (v) => setState(() {
-                      // The length stays: the end follows the start (form
-                      // state only, saved with the action).
-                      final old = _startAt;
-                      final end = _endAt;
-                      if (!_isAllDay && v != null && old != null && end != null) {
-                        _endAt = end.add(v.difference(old));
-                      }
-                      _startAt = v;
-                    }),
+                  Flexible(
+                    child: InkWell(
+                      key: const ValueKey('editor-when'),
+                      borderRadius: BorderRadius.circular(8),
+                      onTap: _pickWhen,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                        child: Text(
+                          formatWhenLine(
+                            _startAt,
+                            _endAt,
+                            _isAllDay,
+                            legacyEstimatedMinutes:
+                                widget.existing?.estimatedMinutes,
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
-                  DateTimeField(
-                    label: 'End',
-                    value: _endAt,
-                    includeTime: !_isAllDay,
-                    onChanged: (v) => setState(() => _endAt = v),
-                  ),
-                  Text(
-                    'Duration: $duration',
-                    style: Theme.of(context).textTheme.bodyMedium,
-                  ),
+                  if (_startAt != null || _endAt != null)
+                    IconButton(
+                      key: const ValueKey('editor-when-clear'),
+                      icon: const Icon(Icons.clear, size: 16),
+                      tooltip: 'Clear the schedule',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => setState(() {
+                        _startAt = null;
+                        _endAt = null;
+                      }),
+                    ),
                 ],
+              ),
+              NotificationsControl(
+                entries: _notifications,
+                muted: _notificationsOff,
+                onEntriesChanged: (v) => setState(() => _notifications = v),
+                onMutedChanged: (v) => setState(() => _notificationsOff = v),
               ),
               // Row 2: All day, then [Done] to its right. Done appears only
               // for an all-day action being edited; All day never moves.
@@ -892,7 +979,7 @@ class _ActionEditorDialogState extends ConsumerState<ActionEditorDialog>
     );
   }
 
-  /// Connected actions (Previous left, Next right) and Manual parameters.
+  /// Connected actions (Previous left, Next right) and the budget block.
   Widget _buildBottomSections(BuildContext context) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -933,36 +1020,25 @@ class _ActionEditorDialogState extends ConsumerState<ActionEditorDialog>
           ),
         ),
         if (_id != null) ActionBudgetSection(actionId: _id!),
-        SectionBlock(
-          padding: kSectionTileBlockPadding,
-          child: ExpansionTile(
-            title: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const ParamIcon(Param.manual, size: 20),
-                const SizedBox(width: 8),
-                const Flexible(
-                  child: Text(
-                    'Manual parameters',
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ],
-            ),
-            shape: const Border(),
-            collapsedShape: const Border(),
-            tilePadding: kSectionTilePadding,
-            childrenPadding: kSectionChildrenPadding,
-            expandedCrossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // 'Postpone flexibility' and 'Depth (learning)' are hidden in
-              // the UI; their values are still loaded and saved unchanged.
-              _buildCountableActivityField(),
-            ],
-          ),
-        ),
       ],
     );
+  }
+
+  /// Tapping the When line: both times in one two-row dialog; the result only
+  /// updates the form.
+  Future<void> _pickWhen() async {
+    final result = await QuickTimeEditDialog.pick(
+      context,
+      start: _startAt,
+      end: _endAt,
+      isAllDay: _isAllDay,
+      title: 'When',
+    );
+    if (result == null || !mounted) return;
+    setState(() {
+      _startAt = result.start;
+      _endAt = result.end;
+    });
   }
 
   /// Delete on a NEW action = cancel creating it: nothing was written yet, so the
@@ -1022,34 +1098,6 @@ class _ActionEditorDialogState extends ConsumerState<ActionEditorDialog>
     );
   }
 
-  /// Picker for the Countable Activity; its recent average predicts the
-  /// duration of "Continue with same action". A read-only field that opens a
-  /// searchable dialog; "New activity…" creates one inline.
-  Widget _buildCountableActivityField() {
-    final activities =
-        ref.watch(countableActivitiesProvider).value ??
-        const <CountableActivity>[];
-    final templates =
-        ref.watch(templatesProvider).value ?? const <ActionTemplate>[];
-    // A stale id (activity deleted elsewhere) shows as None.
-    String? name;
-    for (final a in activities) {
-      if (a.id == _countableActivityId) name = a.name;
-    }
-    return InkWell(
-      key: const ValueKey('countableActivityField'),
-      borderRadius: BorderRadius.circular(14),
-      onTap: () => _pickActivity(activities, templates),
-      child: InputDecorator(
-        decoration: const InputDecoration(
-          labelText: 'Countable activity',
-          suffixIcon: Icon(Icons.arrow_drop_down),
-        ),
-        child: Text(name ?? 'None', softWrap: true),
-      ),
-    );
-  }
-
   /// Fills a form for THIS action: its directions are added to the form's
   /// selection and its activity is set when there is none yet. Nothing is saved
   /// until Save, like every other field here.
@@ -1071,60 +1119,6 @@ class _ActionEditorDialogState extends ConsumerState<ActionEditorDialog>
       _selectedMetricIds = {..._selectedMetricIds, ...effects.metricIds};
       if (activityId != null) _countableActivityId = activityId;
     });
-  }
-
-  Future<void> _pickActivity(
-    List<CountableActivity> activities,
-    List<ActionTemplate> templates,
-  ) async {
-    final service = ref.read(actionServiceProvider);
-    final result = await ActivityPickerDialog.show(
-      context,
-      activities: activities,
-      templates: templates,
-    );
-    if (result == null || !mounted) return;
-    switch (result) {
-      case ActivityPickNone():
-        setState(() => _countableActivityId = null);
-      case ActivityPickExisting(:final id):
-        setState(() => _countableActivityId = id);
-      case ActivityPickTemplate(:final name):
-        final id = await service.countableActivityForTemplate(name);
-        if (mounted) setState(() => _countableActivityId = id);
-      case ActivityPickNew():
-        final name = await _askActivityName();
-        if (!mounted || name == null) return;
-        final id = await service.createCountableActivity(name);
-        if (mounted) setState(() => _countableActivityId = id);
-    }
-  }
-
-  Future<String?> _askActivityName() {
-    final controller = TextEditingController();
-    return showStackedDialog<String>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('New countable activity'),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          decoration: const InputDecoration(labelText: 'Name'),
-          onSubmitted: (v) => Navigator.of(dialogContext).pop(v.trim()),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () =>
-                Navigator.of(dialogContext).pop(controller.text.trim()),
-            child: const Text('Create'),
-          ),
-        ],
-      ),
-    ).then((name) => (name == null || name.isEmpty) ? null : name);
   }
 
   /// True when saving may go ahead. If ANOTHER device changed this action
@@ -1184,6 +1178,8 @@ class _ActionEditorDialogState extends ConsumerState<ActionEditorDialog>
         endAt: _endAt,
         isAllDay: _isAllDay,
         notes: Value(_notes),
+        notifications: Value(encodeNotifications(_notifications)),
+        notificationsOff: Value(_notificationsOff),
       );
       await service.setMetrics(id, _selectedMetricIds.toList());
       await service.setCountableActivity(id, _countableActivityId);
@@ -1202,8 +1198,10 @@ class _ActionEditorDialogState extends ConsumerState<ActionEditorDialog>
         countableActivityId: _countableActivityId,
         metricIds: _selectedMetricIds.toList(),
         notes: _notes,
+        notifications: encodeNotifications(_notifications),
+        notificationsOff: _notificationsOff,
       );
-      await service.setDiaryBlocks(_createdId!, widget.initialDraft?.diaryBlocks);
+      await service.setDiaryBlocks(_createdId!, _diaryBlocks);
       await _linkCreated(_createdId!);
       await _linkPending(_createdId!);
       final created = _createdId!;
@@ -1314,10 +1312,11 @@ class _ActionEditorDialogState extends ConsumerState<ActionEditorDialog>
   }
 
   /// "Set after previous actions" / "Set before next action": new times in the
-  /// FORM only (saved with Save / Ctrl+S), keeping the length. Greyed out when
-  /// no neighbour has a time; hidden for all-day actions.
+  /// FORM only (saved with Save / Ctrl+S), keeping the length (an all-day action
+  /// moves to the day after / before its neighbours). Greyed out when no
+  /// neighbour has a time.
   List<QuickActionSpec> _chainSpecs() {
-    if (!_isEditing || _isAllDay) return const [];
+    if (!_isEditing) return const [];
     final id = widget.existing!.id;
     final prev = ref.watch(predecessorsOfProvider(id)).value ?? const [];
     final next = ref.watch(successorsOfProvider(id)).value ?? const [];
@@ -1326,17 +1325,25 @@ class _ActionEditorDialogState extends ConsumerState<ActionEditorDialog>
       endAt: dateTimeFromDb(r.endAt),
       isAllDay: r.isAllDay,
     );
-    final after = scheduleAfterPrevious(
-      prev.map(nb),
-      currentStart: _startAt,
-      currentEnd: _endAt,
-    );
-    final before = scheduleBeforeNext(
-      next.map(nb),
-      currentStart: _startAt,
-      currentEnd: _endAt,
-    );
-    Future<void> apply(({DateTime start, DateTime end}) r) async {
+    // An all-day action moves by whole days (neighbours timed or all-day);
+    // a timed one keeps its length.
+    ({DateTime start, DateTime? end})? allDay(DateTime? day) =>
+        day == null ? null : (start: day, end: null);
+    final ({DateTime start, DateTime? end})? after = _isAllDay
+        ? allDay(allDayAfterPrevious(prev.map(nb)))
+        : scheduleAfterPrevious(
+            prev.map(nb),
+            currentStart: _startAt,
+            currentEnd: _endAt,
+          );
+    final ({DateTime start, DateTime? end})? before = _isAllDay
+        ? allDay(allDayBeforeNext(next.map(nb)))
+        : scheduleBeforeNext(
+            next.map(nb),
+            currentStart: _startAt,
+            currentEnd: _endAt,
+          );
+    Future<void> apply(({DateTime start, DateTime? end}) r) async {
       setState(() {
         _startAt = r.start;
         _endAt = r.end;

@@ -22,6 +22,11 @@ class ActionListItem {
   final DateTime? updatedAt;
   final DateTime? createdAt;
 
+  /// `actions.notifications` JSON and the mute flag; only the reminders'
+  /// query ([ViewQueries.watchUpcoming]) selects them.
+  final String? notifications;
+  final bool notificationsOff;
+
   const ActionListItem({
     required this.id,
     required this.name,
@@ -32,6 +37,8 @@ class ActionListItem {
     this.estimatedMinutes,
     this.updatedAt,
     this.createdAt,
+    this.notifications,
+    this.notificationsOff = false,
   });
 
   /// Value equality, so an unchanged query result can be recognised and
@@ -48,7 +55,9 @@ class ActionListItem {
           isAllDay == other.isAllDay &&
           estimatedMinutes == other.estimatedMinutes &&
           updatedAt == other.updatedAt &&
-          createdAt == other.createdAt;
+          createdAt == other.createdAt &&
+          notifications == other.notifications &&
+          notificationsOff == other.notificationsOff;
 
   @override
   int get hashCode => Object.hash(
@@ -61,6 +70,8 @@ class ActionListItem {
     estimatedMinutes,
     updatedAt,
     createdAt,
+    notifications,
+    notificationsOff,
   );
 
   /// Whether this action counts as done for filtering/board-column purposes
@@ -101,6 +112,8 @@ class ActionListItem {
     estimatedMinutes: row.estimatedMinutes,
     updatedAt: DateTime.tryParse(row.updatedAt)?.toUtc(),
     createdAt: DateTime.tryParse(row.createdAt)?.toUtc(),
+    notifications: row.notifications,
+    notificationsOff: row.notificationsOff,
   );
 
   factory ActionListItem.fromQueryRow(QueryRow row) => ActionListItem(
@@ -113,6 +126,12 @@ class ActionListItem {
     estimatedMinutes: row.readNullable<int>('estimated_minutes'),
     updatedAt: _lenientTime(row, 'updated_at'),
     createdAt: _lenientTime(row, 'created_at'),
+    notifications: row.data.containsKey('notifications')
+        ? row.readNullable<String>('notifications')
+        : null,
+    notificationsOff:
+        row.data.containsKey('notifications_off') &&
+        row.read<bool>('notifications_off'),
   );
 
   /// The audit timestamps are optional extras: absent column or unparseable
@@ -433,15 +452,28 @@ class ViewQueries {
   }
 
   /// The next timed actions that still have a start or an end ahead of them
-  /// (soonest first, at most [limit]): what the reminders are planned from.
+  /// (soonest first, at most [limit]), plus up to [notifyLimit] future actions
+  /// (all-day ones too) that carry their own notifications, so a long lead on a
+  /// far action is not cut off by [limit]: what the reminders are planned from.
   /// Live: any change to an action's times (edit, postpone, sync) re-emits.
-  Stream<List<ActionListItem>> watchUpcoming({int limit = 40}) => _items(
-    'SELECT $_itemColumns FROM actions '
-    'WHERE $_timedOnly AND (end_at > $kSqlNowUtc '
-    'OR (end_at IS NULL AND start_at > $kSqlNowUtc)) '
-    'ORDER BY start_at IS NULL ASC, start_at ASC LIMIT ?',
-    variables: [Variable.withInt(limit)],
-  );
+  Stream<List<ActionListItem>> watchUpcoming({
+    int limit = 40,
+    int notifyLimit = 200,
+  }) {
+    const cols = '$_itemColumns, notifications, notifications_off';
+    return _items(
+      'SELECT * FROM (SELECT $cols FROM actions '
+      'WHERE $_timedOnly AND (end_at > $kSqlNowUtc '
+      'OR (end_at IS NULL AND start_at > $kSqlNowUtc)) '
+      'ORDER BY start_at IS NULL ASC, start_at ASC LIMIT ?) '
+      'UNION '
+      'SELECT * FROM (SELECT $cols FROM actions '
+      'WHERE notifications IS NOT NULL AND notifications_off = 0 '
+      'AND start_at > $kSqlNowUtc ORDER BY start_at ASC LIMIT ?) '
+      'ORDER BY start_at ASC',
+      variables: [Variable.withInt(limit), Variable.withInt(notifyLimit)],
+    );
+  }
 
   (String, List<Variable>) _now(DateTime? nowUtc) => nowUtc == null
       ? (kSqlNowUtc, const [])

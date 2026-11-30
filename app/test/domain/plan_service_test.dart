@@ -442,7 +442,7 @@ void main() {
       expect(await plans.items(), hasLength(1));
       expect(await db.select(db.planOverridesTable).get(), hasLength(1));
 
-      final gone = await plans.deleteItem(id, removeFuture: true);
+      final gone = await plans.deleteItem(id, removeFuture: true, nowUtc: now);
       expect(await allActions(), isEmpty);
       await plans.undoDeleteItem(gone!);
       expect(await allActions(), hasLength(2));

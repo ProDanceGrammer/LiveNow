@@ -1,5 +1,6 @@
 import 'package:timezone/timezone.dart' as tz;
 
+import 'duration_rules.dart';
 import 'sequence_naming.dart';
 
 /// "What is done?" - the pure rules behind the Notes button that turns the
@@ -244,4 +245,107 @@ String pastTense(String word) {
     }
   }
   return null;
+}
+
+/// The key two actions share when they are "the same" diary action: the name
+/// without the `[#n]` prefix (trimmed, lower-cased) plus the set of Blocks codes.
+String sameDiaryKey(String name, String? blocks) {
+  final (_, base) = parseSequencePrefix(name);
+  final codes = parseBlockCodes(blocks).toSet().toList()..sort();
+  return '${base.trim().toLowerCase()}|${codes.join(',')}';
+}
+
+/// The previous same action as far as the window needs it.
+class DiaryPrevious {
+  const DiaryPrevious({required this.startAt, this.endAt, this.legacyMinutes});
+
+  final DateTime startAt;
+  final DateTime? endAt;
+  final int? legacyMinutes;
+
+  DateTime get effectiveEnd =>
+      endAt ??
+      startAt.add(
+        computeActionDuration(
+          startAt: startAt,
+          endAt: null,
+          legacyEstimatedMinutes: legacyMinutes,
+        ),
+      );
+}
+
+/// How far back a window may reach.
+const kDiaryMaxLookBack = Duration(days: 14);
+
+/// The span the diary covers: from the end of the [previous] same action to the
+/// start of this one ([selfStart], or [now] when unscheduled). No previous
+/// action: the previous working day. Null when that day cannot be found.
+({DateTime startUtc, DateTime endUtc, bool fromPrevious})? diaryWindow({
+  required DateTime? selfStart,
+  required DateTime now,
+  required DiaryPrevious? previous,
+  required Set<int> weekdays,
+  required tz.Location location,
+}) {
+  final end = (selfStart ?? now).toUtc();
+  if (previous == null) {
+    final day = previousWorkingDay(end, weekdays, location);
+    if (day == null) return null;
+    return (startUtc: day.startUtc, endUtc: day.endUtc, fromPrevious: false);
+  }
+  var start = previous.effectiveEnd.toUtc();
+  if (!start.isBefore(end)) start = previous.startAt.toUtc();
+  final floor = end.subtract(kDiaryMaxLookBack);
+  if (start.isBefore(floor)) start = floor;
+  return (startUtc: start, endUtc: end, fromPrevious: true);
+}
+
+/// True when an action touches the window (strict overlap). A timed action
+/// without an end lasts its default length; an all-day action covers its
+/// app-zone day [day start, next day start).
+bool touchesWindow({
+  required DateTime? startAt,
+  required DateTime? endAt,
+  required bool isAllDay,
+  int? legacyMinutes,
+  required DateTime windowStart,
+  required DateTime windowEnd,
+  required tz.Location location,
+}) {
+  if (startAt == null) return false;
+  DateTime from = startAt.toUtc();
+  DateTime to;
+  if (isAllDay) {
+    final d = tz.TZDateTime.from(startAt, location);
+    from = tz.TZDateTime(location, d.year, d.month, d.day).toUtc();
+    to = tz.TZDateTime(location, d.year, d.month, d.day + 1).toUtc();
+  } else {
+    to =
+        endAt?.toUtc() ??
+        from.add(
+          computeActionDuration(
+            startAt: startAt,
+            endAt: null,
+            legacyEstimatedMinutes: legacyMinutes,
+          ),
+        );
+  }
+  return from.isBefore(windowEnd) && to.isAfter(windowStart);
+}
+
+/// "from Fri 21.11 11:00 to Mon 24.11 10:00" in the app zone.
+String diaryWindowLabel(
+  DateTime startUtc,
+  DateTime endUtc,
+  tz.Location location,
+) {
+  const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  String two(int n) => n.toString().padLeft(2, '0');
+  String f(DateTime t) {
+    final d = tz.TZDateTime.from(t, location);
+    return '${days[d.weekday - 1]} ${two(d.day)}.${two(d.month)} '
+        '${two(d.hour)}:${two(d.minute)}';
+  }
+
+  return 'from ${f(startUtc)} to ${f(endUtc)}';
 }

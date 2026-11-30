@@ -7,6 +7,7 @@ import '../core/text_rules.dart';
 import '../core/time_codec.dart';
 import '../data/database.dart';
 import 'budget_rules.dart';
+import 'name_sort.dart';
 
 /// A parent/percent link that would close a loop.
 class BudgetCycleException implements Exception {
@@ -699,7 +700,11 @@ class BudgetService {
   Stream<List<BudgetTxTemplate>> watchTxTemplates() =>
       (db.select(db.budgetTxTemplatesTable)
             ..orderBy([(t) => OrderingTerm.asc(t.name)]))
-          .watch();
+          .watch()
+          .map(
+            (rows) =>
+                [...rows]..sort((a, b) => compareIgnoringEmoji(a.name, b.name)),
+          );
 
   Future<List<BudgetTxTemplate>> txTemplates() =>
       db.select(db.budgetTxTemplatesTable).get();

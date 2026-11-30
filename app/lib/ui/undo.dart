@@ -12,6 +12,7 @@ import '../domain/bulk_edit_service.dart';
 import '../domain/form_effects.dart' show FormEffects;
 import '../domain/growth_rules.dart' show metricLabel;
 import 'form_providers.dart';
+import 'open_entity.dart' show openActionById;
 import 'providers.dart';
 import 'widgets/app_toast.dart';
 
@@ -103,13 +104,26 @@ Future<void> runUndoableContinue(
   final service = ref.read(actionServiceProvider);
   final overlay = rootOverlayOf(context);
   final lastUndo = ref.read(undoHistoryProvider.notifier);
+  final db = ref.read(databaseProvider);
   await _guard(overlay, 'Continue with same action', () async {
     final result = await service.continueSameAction(sourceId);
-    _offerUndo(
+    final row = await (db.select(
+      db.actionsTable,
+    )..where((t) => t.id.equals(result.newActionId))).getSingleOrNull();
+    offerUndo(
       overlay,
       lastUndo,
-      'Continued as a new action',
+      row == null ? 'Continued as a new action' : 'Continued as "',
       () => service.undoContinue(result.undo),
+      name: row?.name,
+      trailing: row == null ? '' : '"',
+      onNameTap: row == null
+          ? null
+          : () {
+              if (context.mounted) {
+                openActionById(context, ref, result.newActionId);
+              }
+            },
     );
   });
 }
@@ -534,8 +548,11 @@ void offerUndo(
   OverlayState overlay,
   StateController<List<UndoEntry>> history,
   String description,
-  Future<void> Function() revert,
-) {
+  Future<void> Function() revert, {
+  String? name,
+  String trailing = '',
+  VoidCallback? onNameTap,
+}) {
   final entry = UndoEntry(description, revert, overlay);
   final next = [...history.state, entry];
   history.state = next.length > kUndoHistoryLimit
@@ -544,7 +561,14 @@ void offerUndo(
 
   // Shown in the root overlay (above dialogs, still clickable). A new toast
   // replaces the previous one: it always offers the newest operation.
-  showUndoToast(overlay, description, onUndo: () => _undoEntry(history, entry));
+  showUndoToast(
+    overlay,
+    description,
+    onUndo: () => _undoEntry(history, entry),
+    name: name,
+    trailing: trailing,
+    onNameTap: onNameTap,
+  );
 }
 
 void _offerUndo(

@@ -7,8 +7,8 @@ import 'quick_time_edit_dialog.dart';
 /// value passed to [onChanged] are UTC instants; they are shown and edited as
 /// wall-clock time in the app time zone. Tapping the text opens
 /// the shared [QuickTimeEditDialog] in single-value mode and hands the result
-/// back to the form without touching the database. Used by the action editor's
-/// "Manual parameters" section.
+/// back to the form without touching the database. (The action editor now has
+/// one "When" line instead; this single-value field is kept for other forms.)
 class DateTimeField extends StatelessWidget {
   final String label;
   final DateTime? value;

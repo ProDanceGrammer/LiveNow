@@ -508,6 +508,32 @@ class $ActionsTableTable extends ActionsTable
     type: DriftSqlType.string,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _notificationsMeta = const VerificationMeta(
+    'notifications',
+  );
+  @override
+  late final GeneratedColumn<String> notifications = GeneratedColumn<String>(
+    'notifications',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _notificationsOffMeta = const VerificationMeta(
+    'notificationsOff',
+  );
+  @override
+  late final GeneratedColumn<bool> notificationsOff = GeneratedColumn<bool>(
+    'notifications_off',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("notifications_off" IN (0, 1))',
+    ),
+    defaultValue: const Constant(false),
+  );
   static const VerificationMeta _createdAtMeta = const VerificationMeta(
     'createdAt',
   );
@@ -549,6 +575,8 @@ class $ActionsTableTable extends ActionsTable
     countableActivityId,
     planItemId,
     planKey,
+    notifications,
+    notificationsOff,
     createdAt,
     updatedAt,
   ];
@@ -685,6 +713,24 @@ class $ActionsTableTable extends ActionsTable
         planKey.isAcceptableOrUnknown(data['plan_key']!, _planKeyMeta),
       );
     }
+    if (data.containsKey('notifications')) {
+      context.handle(
+        _notificationsMeta,
+        notifications.isAcceptableOrUnknown(
+          data['notifications']!,
+          _notificationsMeta,
+        ),
+      );
+    }
+    if (data.containsKey('notifications_off')) {
+      context.handle(
+        _notificationsOffMeta,
+        notificationsOff.isAcceptableOrUnknown(
+          data['notifications_off']!,
+          _notificationsOffMeta,
+        ),
+      );
+    }
     if (data.containsKey('created_at')) {
       context.handle(
         _createdAtMeta,
@@ -778,6 +824,14 @@ class $ActionsTableTable extends ActionsTable
         DriftSqlType.string,
         data['${effectivePrefix}plan_key'],
       ),
+      notifications: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}notifications'],
+      ),
+      notificationsOff: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}notifications_off'],
+      )!,
       createdAt: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}created_at'],
@@ -836,6 +890,15 @@ class ActionRow extends DataClass implements Insertable<ActionRow> {
   /// idempotent and lets "remove future actions" find what a plan made.
   final String? planItemId;
   final String? planKey;
+
+  /// Extra notifications of this action (schema v20): JSON
+  /// `[{"n":5,"u":"minutes"},...]`, each firing that long before the start
+  /// (an all-day action counts from 00:00 of its day); null = none. See
+  /// `domain/notification_rules.dart`.
+  final String? notifications;
+
+  /// The action's bell is muted (schema v20): it gets no notification at all.
+  final bool notificationsOff;
   final String createdAt;
   final String updatedAt;
   const ActionRow({
@@ -856,6 +919,8 @@ class ActionRow extends DataClass implements Insertable<ActionRow> {
     this.countableActivityId,
     this.planItemId,
     this.planKey,
+    this.notifications,
+    required this.notificationsOff,
     required this.createdAt,
     required this.updatedAt,
   });
@@ -903,6 +968,10 @@ class ActionRow extends DataClass implements Insertable<ActionRow> {
     if (!nullToAbsent || planKey != null) {
       map['plan_key'] = Variable<String>(planKey);
     }
+    if (!nullToAbsent || notifications != null) {
+      map['notifications'] = Variable<String>(notifications);
+    }
+    map['notifications_off'] = Variable<bool>(notificationsOff);
     map['created_at'] = Variable<String>(createdAt);
     map['updated_at'] = Variable<String>(updatedAt);
     return map;
@@ -951,6 +1020,10 @@ class ActionRow extends DataClass implements Insertable<ActionRow> {
       planKey: planKey == null && nullToAbsent
           ? const Value.absent()
           : Value(planKey),
+      notifications: notifications == null && nullToAbsent
+          ? const Value.absent()
+          : Value(notifications),
+      notificationsOff: Value(notificationsOff),
       createdAt: Value(createdAt),
       updatedAt: Value(updatedAt),
     );
@@ -981,6 +1054,8 @@ class ActionRow extends DataClass implements Insertable<ActionRow> {
       ),
       planItemId: serializer.fromJson<String?>(json['planItemId']),
       planKey: serializer.fromJson<String?>(json['planKey']),
+      notifications: serializer.fromJson<String?>(json['notifications']),
+      notificationsOff: serializer.fromJson<bool>(json['notificationsOff']),
       createdAt: serializer.fromJson<String>(json['createdAt']),
       updatedAt: serializer.fromJson<String>(json['updatedAt']),
     );
@@ -1006,6 +1081,8 @@ class ActionRow extends DataClass implements Insertable<ActionRow> {
       'countableActivityId': serializer.toJson<String?>(countableActivityId),
       'planItemId': serializer.toJson<String?>(planItemId),
       'planKey': serializer.toJson<String?>(planKey),
+      'notifications': serializer.toJson<String?>(notifications),
+      'notificationsOff': serializer.toJson<bool>(notificationsOff),
       'createdAt': serializer.toJson<String>(createdAt),
       'updatedAt': serializer.toJson<String>(updatedAt),
     };
@@ -1029,6 +1106,8 @@ class ActionRow extends DataClass implements Insertable<ActionRow> {
     Value<String?> countableActivityId = const Value.absent(),
     Value<String?> planItemId = const Value.absent(),
     Value<String?> planKey = const Value.absent(),
+    Value<String?> notifications = const Value.absent(),
+    bool? notificationsOff,
     String? createdAt,
     String? updatedAt,
   }) => ActionRow(
@@ -1055,6 +1134,10 @@ class ActionRow extends DataClass implements Insertable<ActionRow> {
         : this.countableActivityId,
     planItemId: planItemId.present ? planItemId.value : this.planItemId,
     planKey: planKey.present ? planKey.value : this.planKey,
+    notifications: notifications.present
+        ? notifications.value
+        : this.notifications,
+    notificationsOff: notificationsOff ?? this.notificationsOff,
     createdAt: createdAt ?? this.createdAt,
     updatedAt: updatedAt ?? this.updatedAt,
   );
@@ -1093,6 +1176,12 @@ class ActionRow extends DataClass implements Insertable<ActionRow> {
           ? data.planItemId.value
           : this.planItemId,
       planKey: data.planKey.present ? data.planKey.value : this.planKey,
+      notifications: data.notifications.present
+          ? data.notifications.value
+          : this.notifications,
+      notificationsOff: data.notificationsOff.present
+          ? data.notificationsOff.value
+          : this.notificationsOff,
       createdAt: data.createdAt.present ? data.createdAt.value : this.createdAt,
       updatedAt: data.updatedAt.present ? data.updatedAt.value : this.updatedAt,
     );
@@ -1118,6 +1207,8 @@ class ActionRow extends DataClass implements Insertable<ActionRow> {
           ..write('countableActivityId: $countableActivityId, ')
           ..write('planItemId: $planItemId, ')
           ..write('planKey: $planKey, ')
+          ..write('notifications: $notifications, ')
+          ..write('notificationsOff: $notificationsOff, ')
           ..write('createdAt: $createdAt, ')
           ..write('updatedAt: $updatedAt')
           ..write(')'))
@@ -1125,7 +1216,7 @@ class ActionRow extends DataClass implements Insertable<ActionRow> {
   }
 
   @override
-  int get hashCode => Object.hash(
+  int get hashCode => Object.hashAll([
     id,
     name,
     done,
@@ -1143,9 +1234,11 @@ class ActionRow extends DataClass implements Insertable<ActionRow> {
     countableActivityId,
     planItemId,
     planKey,
+    notifications,
+    notificationsOff,
     createdAt,
     updatedAt,
-  );
+  ]);
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -1167,6 +1260,8 @@ class ActionRow extends DataClass implements Insertable<ActionRow> {
           other.countableActivityId == this.countableActivityId &&
           other.planItemId == this.planItemId &&
           other.planKey == this.planKey &&
+          other.notifications == this.notifications &&
+          other.notificationsOff == this.notificationsOff &&
           other.createdAt == this.createdAt &&
           other.updatedAt == this.updatedAt);
 }
@@ -1189,6 +1284,8 @@ class ActionsTableCompanion extends UpdateCompanion<ActionRow> {
   final Value<String?> countableActivityId;
   final Value<String?> planItemId;
   final Value<String?> planKey;
+  final Value<String?> notifications;
+  final Value<bool> notificationsOff;
   final Value<String> createdAt;
   final Value<String> updatedAt;
   final Value<int> rowid;
@@ -1210,6 +1307,8 @@ class ActionsTableCompanion extends UpdateCompanion<ActionRow> {
     this.countableActivityId = const Value.absent(),
     this.planItemId = const Value.absent(),
     this.planKey = const Value.absent(),
+    this.notifications = const Value.absent(),
+    this.notificationsOff = const Value.absent(),
     this.createdAt = const Value.absent(),
     this.updatedAt = const Value.absent(),
     this.rowid = const Value.absent(),
@@ -1232,6 +1331,8 @@ class ActionsTableCompanion extends UpdateCompanion<ActionRow> {
     this.countableActivityId = const Value.absent(),
     this.planItemId = const Value.absent(),
     this.planKey = const Value.absent(),
+    this.notifications = const Value.absent(),
+    this.notificationsOff = const Value.absent(),
     required String createdAt,
     required String updatedAt,
     this.rowid = const Value.absent(),
@@ -1257,6 +1358,8 @@ class ActionsTableCompanion extends UpdateCompanion<ActionRow> {
     Expression<String>? countableActivityId,
     Expression<String>? planItemId,
     Expression<String>? planKey,
+    Expression<String>? notifications,
+    Expression<bool>? notificationsOff,
     Expression<String>? createdAt,
     Expression<String>? updatedAt,
     Expression<int>? rowid,
@@ -1280,6 +1383,8 @@ class ActionsTableCompanion extends UpdateCompanion<ActionRow> {
         'countable_activity_id': countableActivityId,
       if (planItemId != null) 'plan_item_id': planItemId,
       if (planKey != null) 'plan_key': planKey,
+      if (notifications != null) 'notifications': notifications,
+      if (notificationsOff != null) 'notifications_off': notificationsOff,
       if (createdAt != null) 'created_at': createdAt,
       if (updatedAt != null) 'updated_at': updatedAt,
       if (rowid != null) 'rowid': rowid,
@@ -1304,6 +1409,8 @@ class ActionsTableCompanion extends UpdateCompanion<ActionRow> {
     Value<String?>? countableActivityId,
     Value<String?>? planItemId,
     Value<String?>? planKey,
+    Value<String?>? notifications,
+    Value<bool>? notificationsOff,
     Value<String>? createdAt,
     Value<String>? updatedAt,
     Value<int>? rowid,
@@ -1326,6 +1433,8 @@ class ActionsTableCompanion extends UpdateCompanion<ActionRow> {
       countableActivityId: countableActivityId ?? this.countableActivityId,
       planItemId: planItemId ?? this.planItemId,
       planKey: planKey ?? this.planKey,
+      notifications: notifications ?? this.notifications,
+      notificationsOff: notificationsOff ?? this.notificationsOff,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
       rowid: rowid ?? this.rowid,
@@ -1388,6 +1497,12 @@ class ActionsTableCompanion extends UpdateCompanion<ActionRow> {
     if (planKey.present) {
       map['plan_key'] = Variable<String>(planKey.value);
     }
+    if (notifications.present) {
+      map['notifications'] = Variable<String>(notifications.value);
+    }
+    if (notificationsOff.present) {
+      map['notifications_off'] = Variable<bool>(notificationsOff.value);
+    }
     if (createdAt.present) {
       map['created_at'] = Variable<String>(createdAt.value);
     }
@@ -1420,6 +1535,8 @@ class ActionsTableCompanion extends UpdateCompanion<ActionRow> {
           ..write('countableActivityId: $countableActivityId, ')
           ..write('planItemId: $planItemId, ')
           ..write('planKey: $planKey, ')
+          ..write('notifications: $notifications, ')
+          ..write('notificationsOff: $notificationsOff, ')
           ..write('createdAt: $createdAt, ')
           ..write('updatedAt: $updatedAt, ')
           ..write('rowid: $rowid')
@@ -14707,6 +14824,8 @@ typedef $$ActionsTableTableCreateCompanionBuilder =
       Value<String?> countableActivityId,
       Value<String?> planItemId,
       Value<String?> planKey,
+      Value<String?> notifications,
+      Value<bool> notificationsOff,
       required String createdAt,
       required String updatedAt,
       Value<int> rowid,
@@ -14730,6 +14849,8 @@ typedef $$ActionsTableTableUpdateCompanionBuilder =
       Value<String?> countableActivityId,
       Value<String?> planItemId,
       Value<String?> planKey,
+      Value<String?> notifications,
+      Value<bool> notificationsOff,
       Value<String> createdAt,
       Value<String> updatedAt,
       Value<int> rowid,
@@ -14968,6 +15089,16 @@ class $$ActionsTableTableFilterComposer
 
   ColumnFilters<String> get planKey => $composableBuilder(
     column: $table.planKey,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get notifications => $composableBuilder(
+    column: $table.notifications,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get notificationsOff => $composableBuilder(
+    column: $table.notificationsOff,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -15224,6 +15355,16 @@ class $$ActionsTableTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get notifications => $composableBuilder(
+    column: $table.notifications,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get notificationsOff => $composableBuilder(
+    column: $table.notificationsOff,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<String> get createdAt => $composableBuilder(
     column: $table.createdAt,
     builder: (column) => ColumnOrderings(column),
@@ -15329,6 +15470,16 @@ class $$ActionsTableTableAnnotationComposer
 
   GeneratedColumn<String> get planKey =>
       $composableBuilder(column: $table.planKey, builder: (column) => column);
+
+  GeneratedColumn<String> get notifications => $composableBuilder(
+    column: $table.notifications,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<bool> get notificationsOff => $composableBuilder(
+    column: $table.notificationsOff,
+    builder: (column) => column,
+  );
 
   GeneratedColumn<String> get createdAt =>
       $composableBuilder(column: $table.createdAt, builder: (column) => column);
@@ -15546,6 +15697,8 @@ class $$ActionsTableTableTableManager
                 Value<String?> countableActivityId = const Value.absent(),
                 Value<String?> planItemId = const Value.absent(),
                 Value<String?> planKey = const Value.absent(),
+                Value<String?> notifications = const Value.absent(),
+                Value<bool> notificationsOff = const Value.absent(),
                 Value<String> createdAt = const Value.absent(),
                 Value<String> updatedAt = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
@@ -15567,6 +15720,8 @@ class $$ActionsTableTableTableManager
                 countableActivityId: countableActivityId,
                 planItemId: planItemId,
                 planKey: planKey,
+                notifications: notifications,
+                notificationsOff: notificationsOff,
                 createdAt: createdAt,
                 updatedAt: updatedAt,
                 rowid: rowid,
@@ -15590,6 +15745,8 @@ class $$ActionsTableTableTableManager
                 Value<String?> countableActivityId = const Value.absent(),
                 Value<String?> planItemId = const Value.absent(),
                 Value<String?> planKey = const Value.absent(),
+                Value<String?> notifications = const Value.absent(),
+                Value<bool> notificationsOff = const Value.absent(),
                 required String createdAt,
                 required String updatedAt,
                 Value<int> rowid = const Value.absent(),
@@ -15611,6 +15768,8 @@ class $$ActionsTableTableTableManager
                 countableActivityId: countableActivityId,
                 planItemId: planItemId,
                 planKey: planKey,
+                notifications: notifications,
+                notificationsOff: notificationsOff,
                 createdAt: createdAt,
                 updatedAt: updatedAt,
                 rowid: rowid,

@@ -141,7 +141,7 @@ void main() {
     expect(tinted(tester, 'budget-tx-$txLinked', scale), isTrue);
     expect(
       find.descendant(
-        of: find.byKey(ValueKey('budget-tx-urgency-$txLinked')),
+        of: find.byKey(ValueKey('budget-tx-urgency-$linkedAction')),
         matching: find.text('450'),
       ),
       findsOneWidget,
@@ -149,11 +149,12 @@ void main() {
 
     // The action has no direction: white, and no urgency to show.
     expect(tinted(tester, 'budget-tx-$txUnlinked', white), isTrue);
-    expect(find.byKey(ValueKey('budget-tx-urgency-$txUnlinked')), findsNothing);
+    expect(find.byKey(ValueKey('budget-tx-urgency-$unlinkedAction')), findsNothing);
 
     // No action at all: plain glass.
     expect(tinted(tester, 'budget-tx-$txPlain', scale), isFalse);
     expect(tinted(tester, 'budget-tx-$txPlain', white), isFalse);
+    // The urgency number sits on the action's header, not on the tile.
     expect(find.byKey(ValueKey('budget-tx-urgency-$txPlain')), findsNothing);
     await unmount(tester);
   });
@@ -175,7 +176,7 @@ void main() {
     await openTab(tester, 'Transactions');
     expect(tinted(tester, 'budget-tx-$txLinked', scale), isFalse);
     expect(tinted(tester, 'budget-tx-$txUnlinked', white), isFalse);
-    expect(find.byKey(ValueKey('budget-tx-urgency-$txLinked')), findsNothing);
+    expect(find.byKey(ValueKey('budget-tx-urgency-$linkedAction')), findsNothing);
     await openTab(tester, 'Categories');
     expect(tinted(tester, 'budget-category-$catLinked', scale), isFalse);
     expect(tinted(tester, 'budget-category-$catUnlinked', white), isFalse);

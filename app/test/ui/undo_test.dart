@@ -7,6 +7,7 @@ import 'package:livenow/data/database.dart';
 import 'package:livenow/ui/dialog_stack.dart';
 import 'package:livenow/ui/providers.dart';
 import 'package:livenow/ui/undo.dart';
+import 'package:livenow/ui/widgets/action_editor.dart' show ActionEditorDialog;
 import 'package:livenow/ui/widgets/quick_action_bar.dart';
 
 void main() {
@@ -179,6 +180,60 @@ void main() {
     expect(await names(), ['Read']);
 
     await tester.pump(const Duration(seconds: 1));
+    await unmount(tester);
+  });
+
+  testWidgets('the Continue toast links to the new action and opens it', (
+    tester,
+  ) async {
+    db = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    await tester.runAsync(() async {
+      actionId = await ProviderContainer(
+        overrides: [databaseProvider.overrideWithValue(db)],
+      ).read(actionServiceProvider).createAction(name: 'Read');
+    });
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [databaseProvider.overrideWithValue(db)],
+        child: MaterialApp(
+          home: Scaffold(body: QuickActionBar(actionId: actionId)),
+        ),
+      ),
+    );
+    await tester.runAsync(() async {
+      await tester.tap(find.byTooltip('Continue with same action'));
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+    });
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    // `Continued as "[#2] Read"` with Undo on the right.
+    expect(
+      find.textContaining('Continued as "[#2] Read"', findRichText: true),
+      findsOneWidget,
+    );
+    expect(find.text('Undo'), findsOneWidget);
+
+    await tester.runAsync(() async {
+      await tester.tapOnText(find.textRange.ofSubstring('[#2] Read'));
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+    });
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byType(ActionEditorDialog), findsOneWidget);
+    expect(
+      find.byWidgetPredicate(
+        (w) => w is TextField && w.controller?.text == '[#2] Read',
+      ),
+      findsOneWidget,
+    );
+
+    resetStackedDialogsForTest();
+    await tester.pump(const Duration(seconds: 6));
     await unmount(tester);
   });
 

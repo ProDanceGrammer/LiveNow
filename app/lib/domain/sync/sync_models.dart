@@ -179,6 +179,6 @@ class SyncVersionMismatch implements Exception {
   final int remote;
   @override
   String toString() =>
-      'Sync refused: this device has database version $local, the other has '
+      'Sync refused: this device has sync version $local, the other has '
       '$remote. Update the app on the older one.';
 }

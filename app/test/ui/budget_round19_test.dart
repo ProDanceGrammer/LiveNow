@@ -270,7 +270,9 @@ void main() {
       tester,
     ) async {
       await pump(tester, tab: 'Transactions');
-      await tester.tap(find.byKey(ValueKey('budget-tx-$txBread')));
+      await tester.tapAt(
+      tester.getTopLeft(find.byKey(ValueKey('budget-tx-$txBread'))) + const Offset(40, 12),
+    );
       await settle(tester);
       expect(find.byKey(const ValueKey('tx-open-category')), findsOneWidget);
       expect(find.byKey(const ValueKey('tx-category')), findsOneWidget);

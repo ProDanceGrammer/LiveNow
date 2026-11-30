@@ -89,15 +89,22 @@ void showAppToast(
   overlay.insert(entry);
 }
 
-/// A toast with an "Undo" button. [onUndo] is the revert.
+/// A toast with an "Undo" button. [onUndo] is the revert. An optional tappable
+/// [name] sits between [message] and [trailing] (see [showAppToast]).
 void showUndoToast(
   OverlayState overlay,
   String message, {
   required VoidCallback onUndo,
   VoidCallback? onClosed,
+  String? name,
+  String trailing = '',
+  VoidCallback? onNameTap,
 }) => showAppToast(
   overlay,
   leading: message,
+  name: name,
+  trailing: trailing,
+  onNameTap: onNameTap,
   actionLabel: 'Undo',
   onAction: onUndo,
   onClosed: onClosed,

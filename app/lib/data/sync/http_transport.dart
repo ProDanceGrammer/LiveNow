@@ -8,13 +8,28 @@ import '../../domain/sync/sync_crypto.dart';
 import '../../domain/sync/sync_engine.dart';
 import '../../domain/sync/sync_models.dart';
 import '../../domain/sync/sync_protocol.dart';
+import '../../domain/sync/unreachable.dart';
 import 'sync_peers.dart';
 
-/// None of the paired device's addresses answered (not on the same network?).
+/// None of the paired device's addresses answered. [failures] says why each
+/// address failed (`describeUnreachable` turns them into words); a thrower that
+/// knows nothing more passes none.
 class SyncUnreachable implements Exception {
-  const SyncUnreachable();
+  const SyncUnreachable([this.failures = const []]);
+  final List<AddressFailure> failures;
   @override
-  String toString() => 'The other device could not be reached.';
+  String toString() => failures.isEmpty
+      ? 'The other device could not be reached.'
+      : 'The other device could not be reached: ${failures.join('; ')}';
+}
+
+/// The server answered 404: it treats a source it does not accept (not a
+/// private/VPN address, or banned for a while after failed attempts) like an
+/// unknown path.
+class SyncAddressRefused implements Exception {
+  const SyncAddressRefused();
+  @override
+  String toString() => hubRefusedAddressMessage;
 }
 
 /// The server has no AI assistant (a plain desktop host), or refused the read.
@@ -207,6 +222,7 @@ Future<String> postFirstReachable(
   Duration headerTimeout = const Duration(minutes: 2),
 }) async {
   client.connectionTimeout = connectTimeout;
+  final failures = <AddressFailure>[];
   for (final address in addresses) {
     var connecting = true;
     try {
@@ -225,28 +241,63 @@ Future<String> postFirstReachable(
           'that both clocks are right.',
         );
       }
+      if (res.statusCode == HttpStatus.notFound) {
+        throw const SyncAddressRefused();
+      }
       if (res.statusCode != HttpStatus.ok) {
         throw HttpException('Sync failed (${res.statusCode})');
       }
       await onReached?.call(address);
       return text;
-    } on SocketException {
-      continue;
+    } on SocketException catch (e) {
+      failures.add(_socketFailure(address, e));
     } on TimeoutException {
-      continue;
-    } on HandshakeException {
-      continue;
+      failures.add(AddressFailure(address, UnreachableKind.timeout));
+    } on HandshakeException catch (e) {
+      failures.add(
+        AddressFailure(address, UnreachableKind.other, detail: e.message),
+      );
     } on _ReplyDropped {
-      continue;
-    } on HttpException {
+      failures.add(AddressFailure(address, UnreachableKind.dropped));
+    } on HttpException catch (e) {
       // "Connection closed before full header was received": the link broke
       // before any answer. Our own refusals (status, size) come after
       // [connecting] is cleared and are real errors.
-      if (connecting) continue;
-      rethrow;
+      if (!connecting) rethrow;
+      failures.add(
+        AddressFailure(address, UnreachableKind.dropped, detail: e.message),
+      );
     }
   }
-  throw const SyncUnreachable();
+  throw SyncUnreachable(failures);
+}
+
+/// What kind of failure a [SocketException] is: by the error number first, then
+/// by the system's words (a failed name lookup and a connect timeout do not
+/// always carry a known number).
+AddressFailure _socketFailure(String address, SocketException e) {
+  final code = e.osError?.errorCode;
+  final text = '${e.message} ${e.osError?.message ?? ''}'.toLowerCase();
+  final kind =
+      kindFromOsCode(code) ??
+      (text.contains('host lookup') ||
+              text.contains('nodename nor servname') ||
+              text.contains('name or service not known') ||
+              text.contains('no address associated')
+          ? UnreachableKind.dns
+          : text.contains('timed out')
+          ? UnreachableKind.timeout
+          : UnreachableKind.other);
+  return AddressFailure(
+    address,
+    kind,
+    osCode: code,
+    detail: kind == UnreachableKind.other
+        ? (e.osError?.message.isNotEmpty ?? false)
+              ? e.osError!.message
+              : e.message
+        : null,
+  );
 }
 
 class _ReplyDropped implements Exception {

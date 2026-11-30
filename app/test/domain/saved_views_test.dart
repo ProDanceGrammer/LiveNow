@@ -208,7 +208,7 @@ void main() {
         ],
       });
       expect(newer.sort, const [TxSortKey(TxSortField.date, ascending: false)]);
-      expect(newer.group, TxGroupBy.action);
+      expect(newer.group, TxGroupBy.dateAction);
     });
 
     test('transactions: filters round trip and drop deleted categories / accounts', () {

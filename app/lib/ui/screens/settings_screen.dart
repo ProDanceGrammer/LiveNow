@@ -203,8 +203,9 @@ class SettingsScreen extends ConsumerWidget {
                       'Remind me when an action starts or ends',
                     ),
                     subtitle: Text(
-                      defaultTargetPlatform == TargetPlatform.iOS
-                          ? 'Delivered by iOS, also while LiveNow is closed'
+                      // Windows (the only other platform here) keeps them itself.
+                      defaultTargetPlatform != TargetPlatform.windows
+                          ? 'Delivered by the system, also while LiveNow is closed'
                           : 'Only while LiveNow is open',
                     ),
                     value: ref.watch(remindersEnabledProvider),

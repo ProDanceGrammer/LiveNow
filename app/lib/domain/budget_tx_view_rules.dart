@@ -159,6 +159,7 @@ class TxRowView {
 
 /// How the Transactions list is grouped.
 enum TxGroupBy {
+  dateAction('Date, then action'),
   action('Action'),
   category('Category'),
   account('Account'),
@@ -175,7 +176,10 @@ class TxGroup {
   final String title;
   final List<String> ids;
 
-  TxGroup(this.key, this.title) : ids = [];
+  /// Nested groups ([TxGroupBy.dateAction]: the actions of a day), else empty.
+  final List<TxGroup> children;
+
+  TxGroup(this.key, this.title) : ids = [], children = [];
 }
 
 /// Splits [rows] (already filtered and sorted) into groups by [by]. A group
@@ -186,7 +190,40 @@ List<TxGroup> groupTransactionRows(
   List<TxRowView> rows,
   TxGroupBy by, {
   String Function(String accountId)? accountName,
+  String Function(DateTime date)? dayKey,
 }) {
+  if (by == TxGroupBy.dateAction) {
+    final dayOf = dayKey ?? (DateTime d) => d.toIso8601String().substring(0, 10);
+    final days = <String, TxGroup>{};
+    final byAction = <String, Map<String, TxGroup>>{};
+    for (final r in rows) {
+      final day = dayOf(r.date);
+      final dg = days.putIfAbsent(day, () => TxGroup('d:$day', day));
+      dg.ids.add(r.id);
+      final aKey = 'd:$day|${r.actionId ?? ''}';
+      final kids = byAction.putIfAbsent(day, () => {});
+      kids
+          .putIfAbsent(
+            aKey,
+            () => TxGroup(
+              aKey,
+              r.actionId == null
+                  ? 'No action'
+                  : (r.actionName.isEmpty ? 'Action' : r.actionName),
+            ),
+          )
+          .ids
+          .add(r.id);
+    }
+    for (final e in days.entries) {
+      final kids = byAction[e.key]!.values.toList();
+      e.value.children.addAll([
+        ...kids.where((g) => !g.key.endsWith('|')),
+        ...kids.where((g) => g.key.endsWith('|')),
+      ]);
+    }
+    return days.values.toList();
+  }
   if (by == TxGroupBy.none) {
     return rows.isEmpty
         ? const []
@@ -206,7 +243,7 @@ List<TxGroup> groupTransactionRows(
       TxGroupBy.account => r.accountId == null
           ? ('', 'No account')
           : (r.accountId!, accountName?.call(r.accountId!) ?? 'Account'),
-      TxGroupBy.none => ('all', ''),
+      TxGroupBy.none || TxGroupBy.dateAction => ('all', ''),
     };
     groups.putIfAbsent(key, () => TxGroup(key, title)).ids.add(r.id);
   }

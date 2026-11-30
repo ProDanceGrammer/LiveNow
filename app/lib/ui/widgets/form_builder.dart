@@ -309,9 +309,11 @@ class _FormBuilderDialogState extends ConsumerState<FormBuilderDialog>
   Future<({String? name})?> _chooseActivity() async {
     // Nothing listens to the auto-dispose stream providers here: read once.
     final db = ref.read(databaseProvider);
-    final activities = await (db.select(
-      db.countableActivitiesTable,
-    )..orderBy([(t) => OrderingTerm.asc(t.name)])).get();
+    final activities = [
+      ...await (db.select(
+        db.countableActivitiesTable,
+      )..orderBy([(t) => OrderingTerm.asc(t.name)])).get(),
+    ]..sort((a, b) => compareIgnoringEmoji(a.name, b.name));
     final templates = [...await db.select(db.actionTemplatesTable).get()]
       ..sort((a, b) => compareIgnoringEmoji(a.name, b.name));
     if (!mounted) return null;

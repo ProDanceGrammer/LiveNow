@@ -14,6 +14,7 @@ import 'budget_service.dart';
 import 'dependency_service.dart';
 import 'duration_rules.dart' show defaultActionDuration;
 import 'plan_rules.dart';
+import 'name_sort.dart';
 
 /// What the plan item editor saves.
 class PlanItemInput {
@@ -165,7 +166,11 @@ class PlanService {
 
   Stream<List<PlanItem>> watchItems() =>
       (db.select(db.planItemsTable)..orderBy([(t) => OrderingTerm.asc(t.name)]))
-          .watch();
+          .watch()
+          .map(
+            (rows) =>
+                [...rows]..sort((a, b) => compareIgnoringEmoji(a.name, b.name)),
+          );
 
   Stream<List<PlanOverride>> watchOverrides() =>
       db.select(db.planOverridesTable).watch();
@@ -291,7 +296,11 @@ class PlanService {
   Stream<List<PlanCollection>> watchCollections() =>
       (db.select(db.planCollectionsTable)
             ..orderBy([(t) => OrderingTerm.asc(t.name)]))
-          .watch();
+          .watch()
+          .map(
+            (rows) =>
+                [...rows]..sort((a, b) => compareIgnoringEmoji(a.name, b.name)),
+          );
 
   Future<List<PlanCollection>> collections() =>
       db.select(db.planCollectionsTable).get();
@@ -605,6 +614,7 @@ class PlanService {
   Future<PlanDeleteUndo?> deleteItem(
     String id, {
     bool removeFuture = false,
+    DateTime? nowUtc,
   }) {
     // One transaction: a failure halfway must not leave overrides deleted
     // under a plan item that is still there (or future actions removed).
@@ -617,7 +627,9 @@ class PlanService {
         db.planOverridesTable,
       )..where((t) => t.planItemId.equals(id))).get();
       DeleteManyUndo? removed;
-      if (removeFuture) removed = await this.removeFuture(id);
+      if (removeFuture) {
+        removed = await this.removeFuture(id, nowUtc: nowUtc);
+      }
       await (db.delete(db.planOverridesTable)
             ..where((t) => t.planItemId.equals(id)))
           .go();

@@ -1,5 +1,6 @@
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:livenow/core/time_codec.dart';
@@ -7,8 +8,8 @@ import 'package:livenow/data/database.dart';
 import 'package:livenow/domain/postpone_rules.dart';
 import 'package:livenow/ui/dialog_stack.dart';
 import 'package:livenow/ui/providers.dart';
+import 'package:livenow/ui/time_format.dart';
 import 'package:livenow/ui/widgets/action_editor.dart';
-import 'package:livenow/ui/widgets/date_time_field.dart';
 
 /// The editor's quick buttons work from the times shown in the form, not from
 /// the older saved ones: change Start (or End) without saving, press a button,
@@ -73,10 +74,32 @@ void main() {
     await tester.pump(const Duration(milliseconds: 1));
   }
 
-  Finder field(String label) =>
-      find.byWidgetPredicate((w) => w is DateTimeField && w.label == label);
-  DateTime? shown(WidgetTester tester, String label) =>
-      tester.widget<DateTimeField>(field(label)).value;
+  /// Opens the When line's two-row dialog, runs [keys] and presses Enter: the
+  /// form's times change, nothing is saved.
+  Future<void> editWhen(WidgetTester tester, Future<void> Function() keys) async {
+    await tester.tap(find.byKey(const ValueKey('editor-when')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await keys();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+  }
+
+  Future<void> ctrl(WidgetTester tester, LogicalKeyboardKey key, int times) async {
+    for (var i = 0; i < times; i++) {
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(key);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    }
+    await tester.pump();
+  }
+
+  /// The When line shows [start] (a UTC instant).
+  bool showsStart(DateTime start) => find
+      .textContaining('When: ${formatUtcDateTime(start)}')
+      .evaluate()
+      .isNotEmpty;
 
   Future<ActionRow> saved(WidgetTester tester) async =>
       (await tester.runAsync(
@@ -90,9 +113,11 @@ void main() {
     final typed = minute(now.subtract(const Duration(minutes: 10)));
 
     // The user types a new Start (the form moves the End along), does NOT save.
-    tester.widget<DateTimeField>(field('Start')).onChanged(typed);
-    await tester.pump();
-    expect(shown(tester, 'Start'), typed);
+    await editWhen(
+      tester,
+      () => ctrl(tester, LogicalKeyboardKey.arrowDown, 8),
+    );
+    expect(showsStart(typed), isTrue);
 
     await tester.tap(find.byTooltip('Finish'));
     await settle(tester);
@@ -105,7 +130,7 @@ void main() {
     );
     expect(row.done, isTrue);
     // The form shows what was saved: the typed Start, not the old one.
-    expect(shown(tester, 'Start'), typed);
+    expect(showsStart(typed), isTrue);
     await unmount(tester);
   });
 
@@ -115,8 +140,12 @@ void main() {
     final start = minute(DateTime.now().toUtc().add(const Duration(hours: 1)));
     await open(tester, start, start.add(const Duration(hours: 1)));
     final typedEnd = start.add(const Duration(hours: 3));
-    tester.widget<DateTimeField>(field('End')).onChanged(typedEnd);
-    await tester.pump();
+    // Down = the End row, Left = its hours, Ctrl+Up twice = 2 h later.
+    await editWhen(tester, () async {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await ctrl(tester, LogicalKeyboardKey.arrowUp, 2);
+    });
 
     await tester.tap(find.byTooltip('Prolong 30 min'));
     await settle(tester);

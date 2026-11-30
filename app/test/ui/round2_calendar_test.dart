@@ -155,6 +155,10 @@ void main() {
   ) async {
     await pumpApp(tester, size: const Size(375, 812), phone: true);
     await openCalendarTab(tester);
+    // It opens WITH the app menus; the header's toggle goes full screen.
+    expect(find.byKey(const ValueKey('phone-nav')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('calendar-full-toggle')));
+    await settle(tester, 300);
     // Full screen: no app bar, no bottom navigation, no view tabs.
     expect(find.byKey(const ValueKey('phone-nav')), findsNothing);
     expect(find.byKey(const ValueKey('actions-switch')), findsNothing);

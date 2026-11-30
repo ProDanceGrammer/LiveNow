@@ -30,6 +30,7 @@ import '../undo.dart';
 import '../saved_views_bar.dart';
 import '../../domain/saved_views.dart';
 import '../../domain/template_payload.dart';
+import '../../domain/notification_rules.dart';
 import '../widgets/glass.dart';
 import '../widgets/glass_icon_tile.dart';
 import '../widgets/sort_chips.dart';
@@ -37,6 +38,7 @@ import '../search_targets.dart';
 import '../widgets/sort_icons.dart';
 import '../widgets/metric_picker.dart';
 import '../widgets/notes_document.dart';
+import '../widgets/notifications_control.dart';
 import '../widgets/notes_editor.dart';
 import '../widgets/section_block.dart';
 
@@ -725,8 +727,12 @@ class _TemplateDraft {
     required this.useAverage,
     required this.notes,
     required this.metricIds,
+    this.notifications = const [],
+    this.notificationsOff = false,
   });
 
+  final List<NotificationEntry> notifications;
+  final bool notificationsOff;
   final String name;
   final String minutes;
   final String blocks;
@@ -759,6 +765,8 @@ class _TemplateEditorDialogState extends ConsumerState<_TemplateEditorDialog>
   Set<String> _selectedMetricIds = {};
   String? _notes;
   bool _useAverage = true;
+  List<NotificationEntry> _notifications = [];
+  bool _notificationsOff = false;
   Duration? _average;
 
   /// Notes in full screen (UI only: not part of the draft). The other fields,
@@ -791,6 +799,8 @@ class _TemplateEditorDialogState extends ConsumerState<_TemplateEditorDialog>
     _isAllDay = payload?['isAllDay'] as bool? ?? false;
     _notes = payload?['notes'] as String?;
     _useAverage = payload?['useAverage'] as bool? ?? true;
+    _notifications = decodeNotifications(payload?['notifications'] as String?);
+    _notificationsOff = payload?['notificationsOff'] as bool? ?? false;
     if (existing != null) {
       ref.read(actionServiceProvider).templateAverage(existing.name).then((d) {
         if (mounted) setState(() => _average = d);
@@ -808,6 +818,8 @@ class _TemplateEditorDialogState extends ConsumerState<_TemplateEditorDialog>
       _useAverage = d.useAverage;
       _notes = d.notes;
       _selectedMetricIds = {...d.metricIds};
+      _notifications = [...d.notifications];
+      _notificationsOff = d.notificationsOff;
     }
   }
 
@@ -837,6 +849,15 @@ class _TemplateEditorDialogState extends ConsumerState<_TemplateEditorDialog>
     if (_isAllDay != (b['isAllDay'] as bool? ?? false)) return true;
     if (_useAverage != (b['useAverage'] as bool? ?? true)) return true;
     if (_notes != (b['notes'] as String?)) return true;
+    if (encodeNotifications(_notifications) !=
+        encodeNotifications(
+          decodeNotifications(b['notifications'] as String?),
+        )) {
+      return true;
+    }
+    if (_notificationsOff != (b['notificationsOff'] as bool? ?? false)) {
+      return true;
+    }
     final ids = ((b['metricIds'] as List<dynamic>?)?.cast<String>() ?? const [])
         .toSet();
     return !(ids.length == _selectedMetricIds.length &&
@@ -854,6 +875,8 @@ class _TemplateEditorDialogState extends ConsumerState<_TemplateEditorDialog>
             useAverage: _useAverage,
             notes: _notes,
             metricIds: {..._selectedMetricIds},
+            notifications: [..._notifications],
+            notificationsOff: _notificationsOff,
           )
         : null;
     final existing = widget.existing;
@@ -1026,6 +1049,18 @@ class _TemplateEditorDialogState extends ConsumerState<_TemplateEditorDialog>
                   ],
                 ),
                 const SizedBox(height: 8),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: NotificationsControl(
+                    entries: _notifications,
+                    muted: _notificationsOff,
+                    onEntriesChanged: (v) =>
+                        setState(() => _notifications = v),
+                    onMutedChanged: (v) =>
+                        setState(() => _notificationsOff = v),
+                  ),
+                ),
+                const SizedBox(height: 8),
                 MetricPicker(
                   label: 'Growth directions',
                   showUrgency: true,
@@ -1139,6 +1174,8 @@ class _TemplateEditorDialogState extends ConsumerState<_TemplateEditorDialog>
       'isAllDay': _isAllDay,
       // Absent = on (the default); only an explicit "off" is stored.
       'useAverage': ?(_useAverage ? null : false),
+      'notifications': ?encodeNotifications(_notifications),
+      'notificationsOff': ?(_notificationsOff ? true : null),
       'diaryBlocks': ?(_blocksController.text.trim().isEmpty
           ? null
           : _blocksController.text.trim()),

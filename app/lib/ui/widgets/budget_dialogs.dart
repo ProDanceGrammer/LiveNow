@@ -196,7 +196,7 @@ class _CategoryPickerDialogState extends ConsumerState<_CategoryPickerDialog> {
             (!widget.leavesOnly || !parents.contains(c.id)) &&
             c.name.toLowerCase().contains(_query))
           c,
-    ]..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    ]..sort((a, b) => compareIgnoringEmoji(a.name, b.name));
     return AlertDialog(
       title: const Text('Pick a category'),
       content: SizedBox(

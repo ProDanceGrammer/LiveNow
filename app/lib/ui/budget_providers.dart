@@ -264,7 +264,7 @@ final budgetTxSearchFlagsProvider = StateProvider.autoDispose<TxSearchFlags>(
 
 /// How the Transactions list is grouped (default: by action).
 final budgetTxGroupProvider = StateProvider.autoDispose<TxGroupBy>(
-  (ref) => TxGroupBy.action,
+  (ref) => TxGroupBy.dateAction,
 );
 
 /// Folded groups of the Transactions list (group keys, this session only).

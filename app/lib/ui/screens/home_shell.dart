@@ -170,9 +170,6 @@ class _HomeShellState extends ConsumerState<HomeShell>
     0 => ActionsSection(
       sub: _actionsSub,
       onChanged: (s) => setState(() {
-        if (s == ActionsSub.calendar) {
-          ref.read(phoneCalendarFullProvider.notifier).state = true;
-        }
         _actionsSub = s;
       }),
     ),
@@ -370,9 +367,6 @@ class _HomeShellState extends ConsumerState<HomeShell>
                   elevation: 0,
                   selectedIndex: _index,
                   onDestinationSelected: (i) => setState(() {
-                    if (i == 0 && _actionsSub == ActionsSub.calendar) {
-                      ref.read(phoneCalendarFullProvider.notifier).state = true;
-                    }
                     _index = i;
                     _visited.add(i);
                   }),
@@ -419,9 +413,6 @@ class _HomeShellState extends ConsumerState<HomeShell>
                         : null,
                   ),
                   onPressed: () => setState(() {
-                    if (i == 0 && _actionsSub == ActionsSub.calendar) {
-                      ref.read(phoneCalendarFullProvider.notifier).state = true;
-                    }
                     _index = i;
                     _visited.add(i);
                   }),

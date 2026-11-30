@@ -1,5 +1,6 @@
 import '../shortcut_keys.dart';
 import 'dart:async';
+import 'dart:io' show Platform;
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart'
@@ -250,6 +251,20 @@ PointerDeviceKind _pressKind = PointerDeviceKind.mouse;
 /// follows other events' edges (the magnet); the left button moves in plain
 /// 10-minute steps.
 bool _pressSecondary = false;
+
+/// The clock for the red NOW line's magnet edge. Under `flutter test` the line
+/// attracts only when a test sets this (so drags in other tests never snap to
+/// the real time of day).
+@visibleForTesting
+DateTime Function()? debugCalendarMagnetNow;
+final bool _underTest = Platform.environment.containsKey('FLUTTER_TEST');
+
+/// The NOW magnet edge (its minute), or null when there is none (tests).
+DateTime? _nowEdge() {
+  final clock = debugCalendarMagnetNow ?? (_underTest ? null : DateTime.now);
+  return clock == null ? null : nowMagnetEdge(clock());
+}
+
 bool get _touchPress =>
     _pressKind == PointerDeviceKind.touch ||
     _pressKind == PointerDeviceKind.stylus;
@@ -1072,8 +1087,8 @@ class _Header extends ConsumerWidget {
   }
 }
 
-/// Phone: the calendar's only control, a small three-dots menu floating over
-/// the panel's top-right corner (the calendar itself fills the screen): Now,
+/// Phone: the calendar's options menu, a small three-dots button in the
+/// header over the time column (next to Now and the full-screen toggle): Now,
 /// the day count (1-3 upright, 1-7 sideways), all-day on/off, direction icons
 /// and leaving full screen. Zoom is by pinch, days by swiping.
 class _CalendarMenu extends ConsumerWidget {
@@ -2728,7 +2743,10 @@ class _TimeGridState extends ConsumerState<_TimeGrid> {
     // The magnet: a phone always has it, a desktop only for a RIGHT-button drag
     // (the left button moves in plain 10-minute steps).
     final magnetOn = usePhoneLayout(context) || _pressSecondary;
-    final edges = <DateTime>{};
+    final edges = <DateTime>{
+      // The red NOW line attracts too (its minute, taken at drag start).
+      if (magnetOn) ?_nowEdge(),
+    };
     for (final a in widget.items) {
       if (!magnetOn) break;
       if (a.isAllDay || a.startAt == null || memberIds.contains(a.id)) continue;

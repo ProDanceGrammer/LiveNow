@@ -21,7 +21,7 @@ import '../theme/glass_theme.dart';
 import '../urgency_colors.dart';
 import '../widgets/action_tile.dart' show formatUrgency;
 import '../layout.dart';
-import '../time_format.dart' show formatDateTime, wallFromUtc;
+import '../time_format.dart' show formatClockTime, formatDateTime, wallFromUtc;
 import '../open_entity.dart';
 import '../widgets/account_icon.dart';
 import '../widgets/budget_tx_options_panel.dart';
@@ -1252,12 +1252,65 @@ class _TransactionsViewState extends ConsumerState<_TransactionsView>
         [for (final id in ids) rowById[id]!],
         grouping,
         accountName: (id) => accounts[id]?.name ?? 'Account',
+        dayKey: budgetDate,
       );
       final grouped = grouping != TxGroupBy.none;
+      final nestedMode = grouping == TxGroupBy.dateAction;
       // The flat list: group headers (folded groups hide their rows), day
       // headings and tiles.
       final entries = <Object>[];
-      for (final g in groups) {
+      TxTotals totalsOf(TxGroup g) {
+        final totals = TxTotals();
+        for (final id in g.ids) {
+          addTo(totals, byId[id]!);
+        }
+        return totals;
+      }
+      if (nestedMode) {
+        for (final day in groups) {
+          final first = byId[day.ids.first]!.date;
+          final dayFolded = collapsed.contains(day.key);
+          entries.add(
+            _GroupEntry(
+              day,
+              totalsOf(day),
+              dayFolded,
+              title: budgetDate(first) + (first.isAfter(now) ? '  · planned' : ''),
+              isDay: true,
+            ),
+          );
+          if (dayFolded) continue;
+          for (final a in day.children) {
+            final aFolded = collapsed.contains(a.key);
+            final firstTx = byId[a.ids.first]!;
+            final actionId = firstTx.row.actionId;
+            // Only the time: the date is in the day header (none for an
+            // all-day action, which starts at midnight).
+            String? when;
+            if (actionId != null) {
+              final wall = wallFromUtc(firstTx.date);
+              if (wall.hour != 0 || wall.minute != 0) {
+                when = formatClockTime(firstTx.date);
+              }
+            }
+            entries.add(
+              _GroupEntry(
+                a,
+                totalsOf(a),
+                aFolded,
+                subtitle: when,
+                nested: true,
+                actionId: actionId,
+              ),
+            );
+            if (aFolded) continue;
+            for (final id in a.ids) {
+              entries.add(byId[id]!);
+            }
+          }
+        }
+      }
+      for (final g in nestedMode ? const <TxGroup>[] : groups) {
         final totals = TxTotals();
         for (final id in g.ids) {
           addTo(totals, byId[id]!);
@@ -1361,7 +1414,8 @@ class _TransactionsViewState extends ConsumerState<_TransactionsView>
           // headers off right under it).
           if (items.isNotEmpty && !phone)
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+              // The tile's card margin (12) + inner padding (16).
+              padding: const EdgeInsets.fromLTRB(28, 4, 28, 4),
               child: totalsBlock,
             ),
           if (items.isNotEmpty && !phone) _TxColumnsHeader(cols: cols),
@@ -1480,9 +1534,21 @@ class _TxFigures {
 /// Width of one value column on a wide window (header and tiles share it).
 const double _kTxColW = 176;
 
+/// Width of the clickable Categories column on a wide window.
+const double _kTxCatW = 180;
+
 /// A group header row of the Transactions list.
 class _GroupEntry {
-  const _GroupEntry(this.group, this.totals, this.folded, {this.subtitle});
+  const _GroupEntry(
+    this.group,
+    this.totals,
+    this.folded, {
+    this.subtitle,
+    this.title,
+    this.isDay = false,
+    this.nested = false,
+    this.actionId,
+  });
 
   final TxGroup group;
   final TxTotals totals;
@@ -1490,9 +1556,21 @@ class _GroupEntry {
 
   /// Under the title (an action group: the action's date and time).
   final String? subtitle;
+
+  /// Shown instead of the group's own title (a day: its date).
+  final String? title;
+
+  /// Date, then action: the day header and, under it, the action headers.
+  final bool isDay;
+  final bool nested;
+
+  /// The action of an action header (open button and urgency); null = none.
+  final String? actionId;
+
+  String get text => title ?? group.title;
 }
 
-class _GroupHeader extends StatelessWidget {
+class _GroupHeader extends ConsumerWidget {
   const _GroupHeader({
     required this.entry,
     required this.base,
@@ -1508,15 +1586,62 @@ class _GroupHeader extends StatelessWidget {
   final VoidCallback onToggle;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final phone = usePhoneLayout(context);
+    final scheme = Theme.of(context).colorScheme;
+    final actionId = entry.actionId;
+    // The open-action button and (when switched on in Budget settings) the
+    // action's urgency, moved here from the tiles.
+    final showUrgency = ref.watch(budgetShowUrgencyProvider);
+    final urgency = ref.watch(
+      actionUrgencyProvider.select(
+        (m) => actionId == null || !showUrgency ? null : m[actionId],
+      ),
+    );
+    final Widget? trailing = actionId == null
+        ? null
+        : Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              IconButton(
+                key: ValueKey('budget-tx-action-$actionId'),
+                tooltip: 'Open the action',
+                visualDensity: VisualDensity.compact,
+                iconSize: 18,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints.tightFor(
+                  width: 32,
+                  height: 28,
+                ),
+                icon: const Icon(Icons.bolt_outlined),
+                onPressed: () => openActionById(context, ref, actionId),
+              ),
+              if (urgency != null)
+                ParamValue.urgency(
+                  formatUrgency(urgency),
+                  key: ValueKey('budget-tx-urgency-$actionId'),
+                  size: 16,
+                  color: scheme.onSurface,
+                ),
+            ],
+          );
+    final title = '${entry.text} (${entry.group.ids.length})';
+    final titleStyle = TextStyle(
+      fontWeight: FontWeight.w700,
+      fontSize: entry.isDay && !phone ? 16 : null,
+    );
+    final indent = entry.nested ? 16.0 : 0.0;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 14, 12, 4),
+      padding: EdgeInsets.fromLTRB(12 + indent, 14, 12, 4),
       child: InkWell(
         key: ValueKey('tx-group-header-${entry.group.key}'),
         borderRadius: BorderRadius.circular(12),
         onTap: onToggle,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+          padding: EdgeInsets.symmetric(
+            horizontal: phone ? 4 : 16,
+            vertical: 4,
+          ),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -1526,20 +1651,173 @@ class _GroupHeader extends StatelessWidget {
               ),
               const SizedBox(width: 4),
               Expanded(
-                child: _TotalsBlock(
-                  title: '${entry.group.title} (${entry.group.ids.length})',
-                  subtitle: entry.subtitle,
-                  totals: entry.totals,
-                  base: base,
-                  cols: cols,
-                  showTotals: showTotals,
-                  bold: true,
-                ),
+                child: phone
+                    ? _TotalsBlock(
+                        title: title,
+                        titleTrailing: trailing,
+                        subtitle: entry.subtitle,
+                        totals: entry.totals,
+                        base: base,
+                        cols: cols,
+                        showTotals: showTotals,
+                        bold: true,
+                      )
+                    : _WideGroupRow(
+                        title: title,
+                        titleStyle: titleStyle,
+                        trailing: trailing,
+                        subtitle: entry.subtitle,
+                        totals: entry.totals,
+                        keyPrefix: 'tx-sum-${entry.group.key}',
+                        base: base,
+                        cols: cols,
+                        showTotals: showTotals,
+                      ),
               ),
             ],
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Wide window: the title (and its subtitle) on the left, the group's sums in
+/// the three value columns, under the tiles' values.
+class _WideGroupRow extends StatelessWidget {
+  const _WideGroupRow({
+    required this.title,
+    required this.titleStyle,
+    this.trailing,
+    this.subtitle,
+    required this.totals,
+    required this.keyPrefix,
+    required this.base,
+    required this.cols,
+    required this.showTotals,
+  });
+
+  final String title;
+  final TextStyle titleStyle;
+  final Widget? trailing;
+  final String? subtitle;
+  final TxTotals totals;
+  final String keyPrefix;
+  final String base;
+  final _TxCols cols;
+  final bool showTotals;
+
+  @override
+  Widget build(BuildContext context) {
+    final small = TextStyle(
+      fontSize: 12,
+      color: Theme.of(context).colorScheme.onSurfaceVariant,
+    );
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Flexible(
+                    child: Text(
+                      title,
+                      overflow: TextOverflow.ellipsis,
+                      style: titleStyle,
+                    ),
+                  ),
+                  ?trailing,
+                ],
+              ),
+              if (subtitle != null)
+                Text(
+                  subtitle!,
+                  key: const ValueKey('tx-group-date'),
+                  style: small,
+                ),
+            ],
+          ),
+        ),
+        if (showTotals) ...[
+          const SizedBox(width: 8 + _kTxCatW),
+          _SumCells(
+            totals: totals,
+            cols: cols,
+            base: base,
+            keyPrefix: keyPrefix,
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+/// The three sums of a group (or the Total) in cells as wide as the tiles'
+/// value columns, right-aligned: counting and interactional one line per
+/// currency, main with a note when some amounts have no rate.
+class _SumCells extends StatelessWidget {
+  const _SumCells({
+    required this.totals,
+    required this.cols,
+    required this.base,
+    required this.keyPrefix,
+  });
+
+  final TxTotals totals;
+  final _TxCols cols;
+  final String base;
+  final String keyPrefix;
+
+  @override
+  Widget build(BuildContext context) {
+    final style = TextStyle(
+      fontWeight: FontWeight.w600,
+      fontSize: 13,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
+    final small = TextStyle(
+      fontSize: 11,
+      color: Theme.of(context).colorScheme.onSurfaceVariant,
+    );
+    List<String> perCurrency(Map<String, double> m) => m.isEmpty
+        ? const ['—']
+        : [
+            for (final e in m.entries)
+              '${budgetMoney(e.value, sign: true)} ${e.key}'.trim(),
+          ];
+    Widget cell(String id, List<String> lines, {String? note}) => SizedBox(
+      width: _kTxColW,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          for (var i = 0; i < lines.length; i++)
+            Text(
+              lines[i],
+              key: i == 0 ? ValueKey('$keyPrefix-$id') : null,
+              textAlign: TextAlign.right,
+              overflow: TextOverflow.ellipsis,
+              style: style,
+            ),
+          if (note != null) Text(note, style: small),
+        ],
+      ),
+    );
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (cols.counting) cell('counting', perCurrency(totals.counting)),
+        if (cols.interact) cell('interact', perCurrency(totals.interact)),
+        if (cols.main)
+          cell(
+            'main',
+            ['${budgetMoney(totals.base, sign: true)} $base'],
+            note: totals.noBase > 0 ? '(${totals.noBase} without a rate)' : null,
+          ),
+      ],
     );
   }
 }
@@ -1553,6 +1831,7 @@ class _TotalsBlock extends StatelessWidget {
     super.key,
     required this.title,
     this.subtitle,
+    this.titleTrailing,
     required this.totals,
     required this.base,
     required this.cols,
@@ -1562,6 +1841,9 @@ class _TotalsBlock extends StatelessWidget {
   });
 
   final String title;
+
+  /// Phone: after the title (an action header's open button and urgency).
+  final Widget? titleTrailing;
   final String? subtitle;
   final TxTotals totals;
   final String base;
@@ -1579,17 +1861,6 @@ class _TotalsBlock extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final small = TextStyle(fontSize: 12, color: scheme.onSurfaceVariant);
-    // The label is an icon (hover / tap says its name).
-    Widget row(Widget label, String value) => Padding(
-      padding: const EdgeInsets.only(top: 2),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(width: 30, child: label),
-          Expanded(child: Text(value, style: small)),
-        ],
-      ),
-    );
     final f = figures;
     if (usePhoneLayout(context)) {
       // Phone: the title, then the same values in a 2-column grid (long
@@ -1656,11 +1927,18 @@ class _TotalsBlock extends StatelessWidget {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            title,
-            style: TextStyle(
-              fontWeight: bold ? FontWeight.w700 : FontWeight.w600,
-            ),
+          Row(
+            children: [
+              Flexible(
+                child: Text(
+                  title,
+                  style: TextStyle(
+                    fontWeight: bold ? FontWeight.w700 : FontWeight.w600,
+                  ),
+                ),
+              ),
+              ?titleTrailing,
+            ],
           ),
           if (subtitle != null)
             Text(
@@ -1688,80 +1966,74 @@ class _TotalsBlock extends StatelessWidget {
         ],
       );
     }
-    return Column(
+    // Wide: the title with one small line of income / expense / plan / fact,
+    // and the three sums in the value columns.
+    Widget figure(Widget icon, String value, {Key? key}) => Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        icon,
+        const SizedBox(width: 4),
+        Text(value, key: key, style: small),
+      ],
+    );
+    return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          title,
-          style: TextStyle(fontWeight: bold ? FontWeight.w700 : FontWeight.w600),
-        ),
-        if (subtitle != null)
-          Text(
-            subtitle!,
-            key: const ValueKey('tx-group-date'),
-            style: small,
-          ),
-        if (showTotals) ...[
-          if (cols.counting)
-            row(const TxValueIcon(TxValue.counting, size: 16), _sums(totals.counting)),
-          // Always all the chosen rows: Interactional shows a dash when nothing
-          // in the group went through a use account.
-          if (cols.interact)
-            row(
-              const TxValueIcon(TxValue.interactional, size: 16),
-              totals.interact.isEmpty ? '—' : _sums(totals.interact),
-            ),
-          if (cols.main)
-            row(
-              const TxValueIcon(TxValue.main, size: 16),
-              '${budgetMoney(totals.base, sign: true)} $base'
-                  '${totals.noBase > 0 ? ' (${totals.noBase} without a rate)' : ''}',
-            ),
-          if (f != null) ...[
-            row(
-              const IncomeExpenseIcon(true),
-              '${budgetMoney(totals.income, sign: true)} $base',
-            ),
-            row(
-              const IncomeExpenseIcon(false),
-              '${budgetMoney(totals.expense, sign: true)} $base',
-            ),
-            Padding(
-              padding: const EdgeInsets.only(top: 4),
-              // Plan and Fact stand next to each other, plan on the left.
-              child: Wrap(
-                spacing: 20,
-                runSpacing: 2,
-                children: [
-                  // Plan first, then Fact (the budget settings period).
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                style: TextStyle(
+                  fontWeight: bold ? FontWeight.w700 : FontWeight.w600,
+                ),
+              ),
+              if (subtitle != null)
+                Text(
+                  subtitle!,
+                  key: const ValueKey('tx-group-date'),
+                  style: small,
+                ),
+              if (showTotals && f != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Wrap(
+                    spacing: 16,
+                    runSpacing: 2,
                     children: [
-                      const ParamIcon(Param.plan, size: 16, tapToShow: true),
-                      const SizedBox(width: 4),
-                      Text(
+                      figure(
+                        const IncomeExpenseIcon(true),
+                        '${budgetMoney(totals.income, sign: true)} $base',
+                      ),
+                      figure(
+                        const IncomeExpenseIcon(false),
+                        '${budgetMoney(totals.expense, sign: true)} $base',
+                      ),
+                      figure(
+                        const ParamIcon(Param.plan, size: 16, tapToShow: true),
                         '${budgetMoney(f.plan, sign: true)} $base',
                         key: const ValueKey('tx-totals-plan'),
-                        style: small,
                       ),
-                    ],
-                  ),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const ParamIcon(Param.actual, size: 16, tapToShow: true),
-                      const SizedBox(width: 4),
-                      Text(
+                      figure(
+                        const ParamIcon(Param.actual, size: 16, tapToShow: true),
                         '${budgetMoney(f.fact, sign: true)} $base',
                         key: const ValueKey('tx-totals-fact'),
-                        style: small,
                       ),
                     ],
                   ),
-                ],
-              ),
-            ),
-          ],
+                ),
+            ],
+          ),
+        ),
+        if (showTotals) ...[
+          const SizedBox(width: 8 + _kTxCatW),
+          _SumCells(
+            totals: totals,
+            cols: cols,
+            base: base,
+            keyPrefix: 'tx-sum-total',
+          ),
         ],
       ],
     );
@@ -1786,6 +2058,16 @@ class _TxColumnsHeader extends StatelessWidget {
       child: Row(
         children: [
           const Spacer(),
+          SizedBox(
+            width: _kTxCatW,
+            child: Text(
+              'Categories',
+              style: TextStyle(
+                fontSize: 12,
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ),
           if (cols.counting) cell(TxValue.counting),
           if (cols.interact) cell(TxValue.interactional),
           if (cols.main) cell(TxValue.main),
@@ -1838,7 +2120,7 @@ class _TransactionTile extends ConsumerWidget {
         : '${budgetNumber(t.quantity)} × ${budgetNumber(t.unitPrice)}';
     // Urgency of the related action: the tile takes its colour from the scale
     // (white when that action has no direction; plain without an action), and
-    // the number + icon sit on the action line.
+    // the number + open button sit on the action's header.
     // Hidden unless switched on in Budget settings.
     final showUrgency = ref.watch(budgetShowUrgencyProvider);
     final actionId = showUrgency ? t.actionId : null;
@@ -1943,6 +2225,37 @@ class _TransactionTile extends ConsumerWidget {
           );
 
     final dim = TextStyle(fontSize: 12.5, color: fg ?? scheme.onSurfaceVariant);
+    // The categories icon and name; a click opens the category's edit dialog
+    // (the rest of the tile opens the transaction). No category: plain text.
+    final cat = category;
+    final categoryRow = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        ParamIcon(Param.categories, size: 14, tooltip: false, color: fg),
+        const SizedBox(width: 4),
+        Flexible(
+          child: Text(
+            cat?.name ?? 'No category',
+            overflow: TextOverflow.ellipsis,
+            style: dim,
+          ),
+        ),
+      ],
+    );
+    final Widget categoryWidget = cat == null
+        ? KeyedSubtree(
+            key: ValueKey('budget-tx-category-${t.id}'),
+            child: categoryRow,
+          )
+        : InkWell(
+            key: ValueKey('budget-tx-category-${t.id}'),
+            borderRadius: BorderRadius.circular(6),
+            onTap: () => BudgetCategoryDialog.show(context, existing: cat),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 2),
+              child: categoryRow,
+            ),
+          );
     return _card(
       padding: EdgeInsets.zero,
       child: DecoratedBox(
@@ -1982,73 +2295,34 @@ class _TransactionTile extends ConsumerWidget {
                                       )
                                     : TextStyle(color: fg),
                               ),
-                        // Line 2: the categories icon and the category name.
-                        Row(
-                          key: ValueKey('budget-tx-category-${t.id}'),
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            ParamIcon(
-                              Param.categories,
-                              size: 14,
-                              tooltip: false,
-                              color: fg,
-                            ),
-                            const SizedBox(width: 4),
-                            Flexible(
-                              child: Text(
-                                category?.name ?? 'No category',
-                                overflow: TextOverflow.ellipsis,
-                                style: dim,
-                              ),
-                            ),
-                            // Phone: quantity x price shares this line.
-                            if (phone && detail != null)
-                              Flexible(
-                                child: Text(
-                                  ' · $detail',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: dim,
-                                ),
-                              ),
-                          ],
-                        ),
-                        // Line 3: quantity x price.
-                        if (!phone && detail != null) Text(detail, style: dim),
-                        // Line 4: the action, as before.
-                        if (t.actionId != null)
-                          InkWell(
-                            key: ValueKey('budget-tx-action-${t.id}'),
-                            onTap: () => openActionById(context, ref, t.actionId!),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(Icons.bolt_outlined, size: 14, color: fg),
+                        // Phone, line 2: the category (wide: its own column)
+                        // and quantity x price.
+                        if (phone)
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Flexible(child: categoryWidget),
+                              if (detail != null)
                                 Flexible(
                                   child: Text(
-                                    item.actionName ?? 'Action',
+                                    ' · $detail',
+                                    maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: dim,
                                   ),
                                 ),
-                                // Urgency of the action, coloured like its tile.
-                                if (urgency != null) ...[
-                                  const SizedBox(width: 8),
-                                  ParamValue.urgency(
-                                    formatUrgency(urgency),
-                                    key: ValueKey('budget-tx-urgency-${t.id}'),
-                                    size: 16,
-                                    color: fg ?? scheme.onSurface,
-                                    iconColor: fg,
-                                  ),
-                                ],
-                              ],
-                            ),
+                            ],
                           ),
+                        // Line 3: quantity x price.
+                        if (!phone && detail != null) Text(detail, style: dim),
                       ],
                     ),
                   ),
                   const SizedBox(width: 8),
+                  if (!phone) SizedBox(width: _kTxCatW, child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: categoryWidget,
+                  )),
                   values,
                 ],
               ),

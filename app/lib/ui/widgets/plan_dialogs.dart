@@ -10,6 +10,8 @@ import '../../data/database.dart';
 import '../../domain/plan_item_search.dart';
 import '../../domain/plan_rules.dart';
 import '../../domain/plan_service.dart';
+import '../../domain/search_match.dart';
+import '../../domain/template_payload.dart';
 import '../dialog_stack.dart';
 import '../layout.dart';
 import '../plan_providers.dart';
@@ -1583,10 +1585,34 @@ class PlanCollectionsDialog extends ConsumerWidget {
     BuildContext context,
     WidgetRef ref,
     PlanCollection c,
+    int itemCount,
   ) async {
     final plans = ref.read(planServiceProvider);
     final overlay = rootOverlayOf(context);
     final history = ref.read(undoHistoryProvider.notifier);
+    final sure = await showStackedDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Delete collection "${c.name}"?'),
+        content: Text(
+          'Its $itemCount plan items stay but leave it. '
+          'You can undo this right after.',
+        ),
+        actions: [
+          TextButton(
+            key: const ValueKey('plan-collection-delete-cancel'),
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            key: const ValueKey('plan-collection-delete-confirm'),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (sure != true) return;
     final undo = await plans.deleteCollection(c.id);
     if (undo == null) return;
     offerUndo(
@@ -1659,11 +1685,14 @@ class PlanCollectionsDialog extends ConsumerWidget {
                                 }
                               },
                             ),
+                            // A gap keeps Delete away from Rename.
+                            const SizedBox(width: 28),
                             IconButton(
                               key: ValueKey('plan-collection-delete-${c.id}'),
                               tooltip: 'Delete (its items stay)',
                               icon: const Icon(Icons.delete_outline, size: 18),
-                              onPressed: () => _delete(context, ref, c),
+                              onPressed: () =>
+                                  _delete(context, ref, c, count(c.id)),
                             ),
                           ],
                         ),
@@ -1776,6 +1805,7 @@ class _PlanConfirmDialogState extends ConsumerState<PlanConfirmDialog> {
   int _existing = 0;
   int _seq = 0;
   bool _busy = false;
+  String _query = '';
 
   DateTime get _today => planDateOf(DateTime.now());
 
@@ -1867,14 +1897,50 @@ class _PlanConfirmDialogState extends ConsumerState<PlanConfirmDialog> {
 
   bool _isOn(String id) => _selected == null || _selected!.contains(id);
 
-  void _selectAll(List<PlanItem> items) {
-    setState(() => _selected = null);
-    _refresh();
-  }
+  /// Ticks the items that are VISIBLE (all of them without a search).
+  void _selectAll(List<PlanItem> all, List<PlanItem> visible) =>
+      _setOn([for (final r in visible) r.id], true, all);
 
-  void _selectNone() {
-    setState(() => _selected = <String>{});
-    _refresh();
+  /// Unticks the items that are VISIBLE (all of them without a search).
+  void _selectNone(List<PlanItem> all, List<PlanItem> visible) =>
+      _setOn([for (final r in visible) r.id], false, all);
+
+  /// The items the search leaves: an item matches by its name, the name of any
+  /// of its collections, or the name of any growth direction of its template.
+  List<PlanItem> _visibleItems(List<PlanItem> items) {
+    if (foldSearch(_query).isEmpty) return items;
+    final collections =
+        ref.watch(planCollectionsProvider).value ?? const <PlanCollection>[];
+    final collectionName = {for (final c in collections) c.id: c.name};
+    final metricName = {
+      for (final m in ref.watch(metricsProvider).value ?? const <Metric>[])
+        m.id: m.name,
+    };
+    final templates = {
+      for (final t in ref.watch(templatesProvider).value ??
+          const <ActionTemplate>[])
+        t.id: t,
+    };
+    List<String> texts(PlanItem r) {
+      final t = r.templateId == null ? null : templates[r.templateId];
+      final ids = t == null
+          ? const <String>[]
+          : (decodeTemplatePayload(t.payload, fallbackName: t.name)['metricIds']
+                as List)
+              .cast<String>();
+      return [
+        r.name,
+        for (final c in decodeCollectionIds(r.collections))
+          if (collectionName[c] != null) collectionName[c]!,
+        for (final id in ids)
+          if (metricName[id] != null) metricName[id]!,
+      ];
+    }
+
+    return [
+      for (final r in items)
+        if (texts(r).any((x) => matchTier(x, _query) != null)) r,
+    ];
   }
 
   /// Ticks / unticks every id in [ids].
@@ -1891,7 +1957,8 @@ class _PlanConfirmDialogState extends ConsumerState<PlanConfirmDialog> {
   /// per collection ticks all its items, items in no (existing) collection come
   /// last under 'No collection'; an item in two collections shows under both and
   /// shares one state.
-  List<Widget> _itemChecklist(List<PlanItem> items) {
+  List<Widget> _itemChecklist(List<PlanItem> items, List<PlanItem> visible) {
+    final searching = visible.length != items.length || _query.trim().isNotEmpty;
     final collections =
         ref.watch(planCollectionsProvider).value ?? const <PlanCollection>[];
     Widget itemTile(PlanItem r, String key, {double indent = 0}) =>
@@ -1904,13 +1971,15 @@ class _PlanConfirmDialogState extends ConsumerState<PlanConfirmDialog> {
           onChanged: (v) => _setOn([r.id], v == true, items),
         );
     if (collections.isEmpty) {
-      return [for (final r in items) itemTile(r, 'plan-confirm-item-${r.id}')];
+      return [
+        for (final r in visible) itemTile(r, 'plan-confirm-item-${r.id}'),
+      ];
     }
     final members = <String, List<PlanItem>>{
       for (final c in collections) c.id: [],
     };
     final loose = <PlanItem>[];
-    for (final r in items) {
+    for (final r in visible) {
       final mine = [
         for (final c in decodeCollectionIds(r.collections))
           if (members.containsKey(c)) c,
@@ -1943,7 +2012,8 @@ class _PlanConfirmDialogState extends ConsumerState<PlanConfirmDialog> {
     }
 
     List<Widget> group(String key, String title, List<PlanItem> list) => [
-      header(key, title, list),
+      // While searching, a group without a match is hidden.
+      if (!(searching && list.isEmpty)) header(key, title, list),
       for (final r in list)
         itemTile(
           r,
@@ -1964,6 +2034,7 @@ class _PlanConfirmDialogState extends ConsumerState<PlanConfirmDialog> {
   @override
   Widget build(BuildContext context) {
     final items = ref.watch(planItemsProvider).value ?? const <PlanItem>[];
+    final visible = _visibleItems(items);
     return AlertDialog(
       title: const Text('Confirm plan'),
       content: SizedBox(
@@ -2039,17 +2110,35 @@ class _PlanConfirmDialogState extends ConsumerState<PlanConfirmDialog> {
                   const Expanded(child: Text('Plan items')),
                   TextButton(
                     key: const ValueKey('plan-confirm-all'),
-                    onPressed: items.isEmpty ? null : () => _selectAll(items),
+                    onPressed: visible.isEmpty
+                        ? null
+                        : () => _selectAll(items, visible),
                     child: const Text('Select all'),
                   ),
                   TextButton(
                     key: const ValueKey('plan-confirm-none'),
-                    onPressed: items.isEmpty ? null : _selectNone,
+                    onPressed: visible.isEmpty
+                        ? null
+                        : () => _selectNone(items, visible),
                     child: const Text('None'),
                   ),
                 ],
               ),
-              ..._itemChecklist(items),
+              AppSearchField(
+                key: const ValueKey('plan-confirm-search'),
+                decoration: const InputDecoration(
+                  labelText: 'Search items, collections, directions',
+                  prefixIcon: Icon(Icons.search),
+                  isDense: true,
+                ),
+                onChanged: (v) => setState(() => _query = v),
+              ),
+              if (visible.isEmpty && items.isNotEmpty)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 8),
+                  child: Text('No matching plan items.'),
+                ),
+              ..._itemChecklist(items, visible),
               const SizedBox(height: 8),
               Text(
                 _toCreate == null

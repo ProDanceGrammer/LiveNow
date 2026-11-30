@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/capped_read.dart';
 import '../core/error_log.dart';
+import '../core/platform_info.dart' show isIOSPlatform;
 import '../core/time_codec.dart';
 import '../data/sync/http_transport.dart';
 import '../data/sync/hub_admin_client.dart';
@@ -19,6 +20,7 @@ import '../domain/sync/sync_crypto.dart';
 import '../domain/sync/sync_engine.dart';
 import '../domain/sync/sync_models.dart';
 import '../domain/sync/sync_protocol.dart';
+import '../domain/sync/unreachable.dart';
 import 'ai_providers.dart' show aiChatServiceProvider;
 import 'providers.dart';
 
@@ -469,6 +471,7 @@ int offlineSkipTicks(int streak) =>
 class SyncClientController extends Notifier<SyncStatus>
     with WidgetsBindingObserver {
   int _offlineStreak = 0;
+  String? _lastUnreachable;
   int _skipTicks = 0;
   Timer? _debounce;
   Timer? _periodic;
@@ -593,6 +596,7 @@ class SyncClientController extends Notifier<SyncStatus>
           .setState('last_sync', dateTimeToDb(now)!);
       _offlineStreak = 0;
       _skipTicks = 0;
+      _lastUnreachable = null;
       state = state.copyWith(
         phase: SyncPhase.idle,
         lastSync: now,
@@ -600,15 +604,17 @@ class SyncClientController extends Notifier<SyncStatus>
       );
       unawaited(_pruneAssistantHistory(now));
       return report;
-    } on SyncUnreachable {
+    } on SyncUnreachable catch (e) {
       _offlineStreak++;
       _skipTicks = offlineSkipTicks(_offlineStreak);
-      state = state.copyWith(
-        phase: SyncPhase.offline,
-        message:
-            'The PC (hub) is not reachable. Is it on, with the LiveNow hub '
-            'or LiveNow running, and are both on the same Wi-Fi or Tailscale?',
-      );
+      final why = describeUnreachable(e.failures, isIOS: isIOSPlatform);
+      // The raw details (error numbers) go to the error log, once per change
+      // of the cause (a sync every few seconds must not flood it).
+      if (_lastUnreachable != e.toString()) {
+        _lastUnreachable = e.toString();
+        unawaited(ErrorLog.write(e, null, context: 'sync unreachable'));
+      }
+      state = state.copyWith(phase: SyncPhase.offline, message: why);
     } on SyncAuthException catch (e) {
       state = state.copyWith(phase: SyncPhase.error, message: e.message);
     } on SyncVersionMismatch catch (e) {

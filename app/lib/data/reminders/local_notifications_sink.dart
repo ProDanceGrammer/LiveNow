@@ -6,6 +6,7 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:timezone/timezone.dart' as tz;
 
 import '../../core/settings.dart';
+import '../../domain/notification_rules.dart' show leadText;
 import '../../domain/reminder_plan.dart';
 import 'reminder_scheduler.dart';
 
@@ -128,8 +129,11 @@ class LocalNotificationsSink implements ReminderSink {
     } catch (_) {}
   }
 
-  static String _title(ReminderMoment m) =>
-      m.kind == ReminderKind.start ? 'Starting now' : 'Time is up';
+  static String _title(ReminderMoment m) => switch (m.kind) {
+    ReminderKind.start => 'Starting now',
+    ReminderKind.end => 'Time is up',
+    ReminderKind.lead => leadText(m.lead!),
+  };
 
   @override
   Future<void> replaceAll(List<ReminderMoment> moments) async {

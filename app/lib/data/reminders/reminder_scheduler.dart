@@ -1,6 +1,7 @@
 // ignore_for_file: prefer_initializing_formals (private fields, named parameters)
 import 'dart:async';
 
+import '../../domain/notification_rules.dart';
 import '../../domain/reminder_plan.dart';
 import '../queries.dart' show ActionListItem;
 
@@ -81,6 +82,8 @@ class ReminderScheduler {
                   startAt: a.startAt,
                   endAt: a.endAt,
                   isAllDay: a.isAllDay,
+                  notifications: decodeNotifications(a.notifications),
+                  muted: a.notificationsOff,
                 ),
             ],
             _clock(),

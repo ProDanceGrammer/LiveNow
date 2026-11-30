@@ -7,6 +7,7 @@ import '../core/time_codec.dart';
 import '../data/database.dart';
 import 'done_rule.dart';
 import 'duration_rules.dart';
+import 'name_sort.dart';
 
 // Growth directions ("metrics"): windows, progress, weight, urgency and the
 // Balance Dashboard boards. Everything here is pure (no database), so the
@@ -507,7 +508,7 @@ List<BalanceRow> balanceBoard(
     final byUrgency = side == BalanceSide.focusOn
         ? b.stat.urgency.compareTo(a.stat.urgency)
         : a.stat.urgency.compareTo(b.stat.urgency);
-    return byUrgency != 0 ? byUrgency : a.metric.name.compareTo(b.metric.name);
+    return byUrgency != 0 ? byUrgency : compareIgnoringEmoji(a.metric.name, b.metric.name);
   });
   return rows;
 }

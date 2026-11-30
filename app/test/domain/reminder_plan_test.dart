@@ -1,4 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:livenow/domain/notification_rules.dart';
+import 'package:livenow/domain/postpone_rules.dart';
 import 'package:livenow/domain/reminder_plan.dart';
 
 ReminderSource a(
@@ -7,10 +9,20 @@ ReminderSource a(
   DateTime? e,
   bool allDay = false,
   String name = 'x',
-}) =>
-    ReminderSource(id: id, name: name, startAt: s, endAt: e, isAllDay: allDay);
+  List<NotificationEntry> leads = const [],
+  bool muted = false,
+}) => ReminderSource(
+  id: id,
+  name: name,
+  startAt: s,
+  endAt: e,
+  isAllDay: allDay,
+  notifications: leads,
+  muted: muted,
+);
 
 void main() {
+  setUpAll(initPostponeTimeZoneData);
   final now = DateTime.utc(2026, 10, 11, 12);
   DateTime t(int minutes) => now.add(Duration(minutes: minutes));
 
@@ -74,5 +86,73 @@ void main() {
     expect(m1.notificationId, m1.notificationId);
     expect(m1.notificationId, isNot(m2.notificationId));
     expect(m1.notificationId, inInclusiveRange(0, 0x7FFFFFFF));
+  });
+
+  group('per-action notifications', () {
+    const hour = NotificationEntry(1, NotificationUnit.hours);
+    const five = NotificationEntry(5, NotificationUnit.minutes);
+
+    test('a lead moment per entry, between now and the start', () {
+      final plan = planReminders([
+        a('x', s: t(180), e: t(240), leads: [hour, five], name: 'Dentist'),
+      ], now);
+      expect(
+        [for (final m in plan) (m.kind, m.at, m.lead?.key)],
+        [
+          (ReminderKind.lead, t(120), '1hours'),
+          (ReminderKind.lead, t(175), '5minutes'),
+          (ReminderKind.start, t(180), null),
+          (ReminderKind.end, t(240), null),
+        ],
+      );
+      expect(plan.first.title, 'Dentist');
+    });
+
+    test('a lead that is already past is dropped', () {
+      final plan = planReminders([a('x', s: t(30), leads: [hour])], now);
+      expect([for (final m in plan) m.kind], [ReminderKind.start]);
+    });
+
+    test('a muted action gets nothing: no start, end or leads', () {
+      expect(
+        planReminders([
+          a('m', s: t(180), e: t(240), leads: [hour], muted: true),
+          a('allday', s: t(600), allDay: true, leads: [five], muted: true),
+        ], now),
+        isEmpty,
+      );
+    });
+
+    test('ids are stable per action and entry, and differ between them', () {
+      List<int> ids() => [
+        for (final m in planReminders([
+          a('x', s: t(180), e: t(240), leads: [hour, five]),
+        ], now))
+          m.notificationId,
+      ];
+      expect(ids(), ids());
+      expect(ids().toSet().length, 4);
+      final other = planReminders([a('y', s: t(180), leads: [hour])], now);
+      final mine = planReminders([a('x', s: t(180), leads: [hour])], now);
+      expect(other.first.notificationId, isNot(mine.first.notificationId));
+    });
+
+    test('an all-day action has only lead moments, from 00:00 of its day', () {
+      // The day starts 9 h after now (21:00Z = 00:00 Istanbul).
+      final midnight = DateTime.utc(2026, 10, 11, 21);
+      final plan = planReminders([
+        a('d', s: midnight, allDay: true, leads: [hour, five]),
+      ], now);
+      expect([for (final m in plan) m.kind], [
+        ReminderKind.lead,
+        ReminderKind.lead,
+      ]);
+      expect(plan.first.at, DateTime.utc(2026, 10, 11, 20));
+      expect(plan.last.at, DateTime.utc(2026, 10, 11, 20, 55));
+    });
+
+    test('an all-day action without notifications still gets nothing', () {
+      expect(planReminders([a('d', s: t(600), allDay: true)], now), isEmpty);
+    });
   });
 }

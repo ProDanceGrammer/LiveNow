@@ -19,6 +19,7 @@ import 'label_icon.dart';
 import 'param_icons.dart';
 import 'sort_chips.dart';
 import 'sort_icons.dart';
+import '../../domain/name_sort.dart';
 
 /// Device-local choices of the Transactions list: whether the totals (the Total
 /// block and the group headers) show, and which of the three values (counting,
@@ -323,7 +324,7 @@ class _CategoriesMultiPickerState extends State<_CategoriesMultiPicker> {
     final rows = [
       for (final c in widget.categories)
         if (c.name.toLowerCase().contains(_query)) c,
-    ]..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    ]..sort((a, b) => compareIgnoringEmoji(a.name, b.name));
     return AlertDialog(
       title: const Text('Categories'),
       content: SizedBox(

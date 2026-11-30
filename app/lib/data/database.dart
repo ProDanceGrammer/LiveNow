@@ -57,7 +57,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.forTesting(super.executor);
 
   @override
-  int get schemaVersion => 19;
+  int get schemaVersion => 20;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -124,6 +124,8 @@ class AppDatabase extends _$AppDatabase {
               if (from < 9) actionsTable.notesText,
               actionsTable.planItemId,
               actionsTable.planKey,
+              actionsTable.notifications,
+              actionsTable.notificationsOff,
             ],
           ),
         );
@@ -203,6 +205,18 @@ class AppDatabase extends _$AppDatabase {
         await m.createTable(productAliasesTable);
         await m.createTable(aiRulesMemoryTable);
         await m.createTable(aiSettingsTable);
+      }
+      if (from < 20) {
+        // Per-action notifications and mute (a v8 rebuild above already
+        // created them, hence the check).
+        final cols = await customSelect('PRAGMA table_info(actions)').get();
+        final names = {for (final r in cols) r.read<String>('name')};
+        if (!names.contains('notifications')) {
+          await m.addColumn(actionsTable, actionsTable.notifications);
+        }
+        if (!names.contains('notifications_off')) {
+          await m.addColumn(actionsTable, actionsTable.notificationsOff);
+        }
       }
       if (from < 14) {
         // Planning: plan items, their per-day overrides, and the link from a

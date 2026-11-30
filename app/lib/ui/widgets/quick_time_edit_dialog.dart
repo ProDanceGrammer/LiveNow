@@ -110,7 +110,12 @@ class _QuickTimeEditDialogState extends State<QuickTimeEditDialog> {
 
   List<TimeUnit> get _order => widget.isAllDay ? dateUnitOrder : timedUnitOrder;
 
-  DateTime _normalize(DateTime w) => widget.isAllDay ? dateOnly(w) : w;
+  /// Every wall value is a UTC-flagged DateTime.utc(y,m,d,h,min): the Cupertino
+  /// wheel and showDatePicker hand back LOCAL DateTimes, which must not be
+  /// compared with the UTC-flagged wall values (isBefore compares instants).
+  DateTime _normalize(DateTime w) => widget.isAllDay
+      ? dateOnly(w)
+      : DateTime.utc(w.year, w.month, w.day, w.hour, w.minute);
 
   @override
   void initState() {
@@ -225,13 +230,12 @@ class _QuickTimeEditDialogState extends State<QuickTimeEditDialog> {
       _onEnd = onEnd;
       _typed = '';
       _setCurrent(
-        DateTime(
+        DateTime.utc(
           picked.year,
           picked.month,
           picked.day,
           value.hour,
           value.minute,
-          value.second,
         ),
       );
     });
@@ -351,6 +355,7 @@ class _QuickTimeEditDialogState extends State<QuickTimeEditDialog> {
                   ? CupertinoDatePickerMode.date
                   : CupertinoDatePickerMode.dateAndTime,
               use24hFormat: true,
+              showDayOfWeek: widget.isAllDay,
               initialDateTime: _current,
               minimumYear: 2000,
               maximumYear: 2100,

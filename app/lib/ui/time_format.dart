@@ -1,6 +1,7 @@
 import 'package:timezone/timezone.dart' as tz;
 
 import '../core/settings.dart';
+import '../domain/duration_rules.dart';
 
 /// The single home for date/time text and UTC <-> wall-clock conversion in the
 /// UI (cards, tiles, the editor's date fields, the time-edit dialog). "Wall"
@@ -139,4 +140,33 @@ String? formatShortSchedule(
   return sameWallDay(s, e)
       ? '$head → ${formatTime(e)}'
       : '$head → ${formatDateTime(e)}';
+}
+
+/// The action editor's one-line schedule:
+/// `When: 30-11-2026 18:00-18:05 (5 min)` (same day),
+/// `When: 30-11-2026 18:00 - 01-12-2026 09:00 (15 h)` (another day),
+/// `When: 30-11-2026 (all day)`, `When: not set`. [startUtc] / [endUtc] are UTC
+/// instants shown in the app time zone.
+String formatWhenLine(
+  DateTime? startUtc,
+  DateTime? endUtc,
+  bool isAllDay, {
+  int? legacyEstimatedMinutes,
+}) {
+  if (startUtc == null) return 'When: not set';
+  final s = wallFromUtc(startUtc);
+  if (isAllDay) return 'When: ${formatDate(s)} (all day)';
+  final duration = formatDuration(
+    computeActionDuration(
+      startAt: startUtc,
+      endAt: endUtc,
+      legacyEstimatedMinutes: legacyEstimatedMinutes,
+    ),
+  );
+  if (endUtc == null) return 'When: ${formatDateTime(s)} ($duration)';
+  final e = wallFromUtc(endUtc);
+  final range = sameWallDay(s, e)
+      ? '${formatDateTime(s)}-${formatTime(e)}'
+      : '${formatDateTime(s)} - ${formatDateTime(e)}';
+  return 'When: $range ($duration)';
 }

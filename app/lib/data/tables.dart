@@ -66,6 +66,16 @@ class ActionsTable extends Table {
   /// idempotent and lets "remove future actions" find what a plan made.
   TextColumn get planItemId => text().nullable()();
   TextColumn get planKey => text().nullable()();
+
+  /// Extra notifications of this action (schema v20): JSON
+  /// `[{"n":5,"u":"minutes"},...]`, each firing that long before the start
+  /// (an all-day action counts from 00:00 of its day); null = none. See
+  /// `domain/notification_rules.dart`.
+  TextColumn get notifications => text().nullable()();
+
+  /// The action's bell is muted (schema v20): it gets no notification at all.
+  BoolColumn get notificationsOff =>
+      boolean().withDefault(const Constant(false))();
   TextColumn get createdAt => text()();
   TextColumn get updatedAt => text()();
 

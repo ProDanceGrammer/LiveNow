@@ -22,6 +22,7 @@ import '../widgets/metric_picker.dart' show describeDirection;
 import '../widgets/mindmap_view.dart';
 import '../widgets/param_icons.dart';
 import '../widgets/treemap_view.dart';
+import '../../domain/name_sort.dart';
 
 /// Asks the user for saved Notion pages (.htm) and returns their texts (empty
 /// = cancelled). Several files are allowed: a saved page only contains the
@@ -603,7 +604,7 @@ class _ListTabState extends ConsumerState<_ListTab> {
                 case _Sort.weight:
                   return b.weight.compareTo(a.weight);
                 case _Sort.name:
-                  return a.name.compareTo(b.name);
+                  return compareIgnoringEmoji(a.name, b.name);
               }
             });
 

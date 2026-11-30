@@ -52,11 +52,12 @@ Map<String, dynamic> decodeTemplatePayload(
   } else {
     out.remove('estimatedMinutes');
   }
-  for (final k in ['postponeFlex', 'depthLevel', 'notes', 'diaryBlocks']) {
+  for (final k in ['postponeFlex', 'depthLevel', 'notes', 'diaryBlocks', 'notifications']) {
     keepOnly<String>(k);
   }
   keepOnly<bool>('isAllDay');
   keepOnly<bool>('useAverage');
+  keepOnly<bool>('notificationsOff');
   final ids = out['metricIds'];
   out['metricIds'] = ids is List
       ? [

@@ -205,7 +205,7 @@ void main() {
             myDeviceId: await phone.id,
             myName: 'Late',
           ),
-          throwsA(isA<HttpException>()),
+          throwsA(isA<SyncAddressRefused>()),
         );
         expect(server.pairingOpen, isTrue);
         expect(await SyncPeers(pc.db).all(), isEmpty);

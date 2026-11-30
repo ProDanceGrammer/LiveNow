@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'growth_rules.dart';
+import 'name_sort.dart';
 
 // Automatic placement of the growth-direction graph on the Mindmap canvas.
 // Pure Dart (positions are (x, y) records = a node's TOP-LEFT corner) so it
@@ -58,7 +59,7 @@ MindmapPositions layeredLayout(GrowthGraph graph, List<GrowthMetric> metrics) {
 }
 
 int _byName(GrowthMetric a, GrowthMetric b) {
-  final c = a.name.compareTo(b.name);
+  final c = compareIgnoringEmoji(a.name, b.name);
   return c != 0 ? c : a.id.compareTo(b.id);
 }
 

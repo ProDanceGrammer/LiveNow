@@ -356,6 +356,39 @@ void main() {
     await unmount(tester);
   });
 
+  testWidgets('right-button resize stops on the red NOW line (its minute)', (
+    tester,
+  ) async {
+    // A fixed NOW (12:03:20 today); the action is the only one, so NOW is the
+    // only magnet edge.
+    debugCalendarMagnetNow = () => at(12, 3).add(const Duration(seconds: 20));
+    addTearDown(() => debugCalendarMagnetNow = null);
+    await pump(tester);
+    final a = await create(tester, 'First', at(10), at(11));
+    await useDays(tester, 3);
+    final block = find.byKey(ValueKey('event-$a'));
+    final h = tester.getSize(block).height;
+    // Grab the bottom edge and pull it ~61 min down: the 10-minute grid alone
+    // would give 12:00, the NOW magnet makes it 12:03.
+    final g = await tester.startGesture(
+      tester.getTopLeft(block) + Offset(30, h - 2),
+      kind: PointerDeviceKind.mouse,
+      buttons: kSecondaryButton,
+    );
+    await g.moveBy(const Offset(0, 1));
+    await tester.pump();
+    await g.moveBy(Offset(0, 60 * pxPerMinute(tester)));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('snap-guide')), findsOneWidget);
+    await g.up();
+    await tester.pump();
+    await settle(tester);
+    final r = await row(tester, a);
+    expect(dateTimeFromDb(r.startAt), at(10));
+    expect(dateTimeFromDb(r.endAt), at(12, 3));
+    await unmount(tester);
+  });
+
   testWidgets('the magnet catches EVERY neighbour edge, whatever the minutes', (
     tester,
   ) async {

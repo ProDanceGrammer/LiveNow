@@ -405,7 +405,10 @@ final countableActivitiesProvider =
       final db = ref.watch(databaseProvider);
       return (db.select(
         db.countableActivitiesTable,
-      )..orderBy([(t) => OrderingTerm.asc(t.name)])).watch();
+      )..orderBy([(t) => OrderingTerm.asc(t.name)])).watch().map(
+        (rows) =>
+            [...rows]..sort((a, b) => compareIgnoringEmoji(a.name, b.name)),
+      );
     });
 
 /// All saved "new from template" presets, by name ignoring leading emoji.

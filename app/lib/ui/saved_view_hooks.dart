@@ -30,7 +30,7 @@ SavedViewHooks txViewHooks(WidgetRef ref) => SavedViewHooks(
   },
   clearSort: () {
     ref.read(budgetTxSortProvider.notifier).state = kDefaultTxSort;
-    ref.read(budgetTxGroupProvider.notifier).state = TxGroupBy.action;
+    ref.read(budgetTxGroupProvider.notifier).state = TxGroupBy.dateAction;
   },
   readFilter: () => txFilterToJson(
     ref.read(budgetTxFiltersProvider),

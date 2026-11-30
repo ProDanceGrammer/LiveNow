@@ -194,7 +194,7 @@ Map<String, Object?> txSortToJson(List<TxSortKey> sort, TxGroupBy group) => {
     final field = _byName(TxSortField.values, f);
     return field == null ? null : TxSortKey(field, ascending: asc);
   }),
-  group: _byName(TxGroupBy.values, j['group']) ?? TxGroupBy.action,
+  group: _byName(TxGroupBy.values, j['group']) ?? TxGroupBy.dateAction,
 );
 
 Map<String, Object?> txFilterToJson(TxFilters f, TxSearchFlags flags) => {

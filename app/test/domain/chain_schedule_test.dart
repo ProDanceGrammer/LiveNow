@@ -1,11 +1,15 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:livenow/domain/chain_schedule.dart';
+import 'package:livenow/domain/postpone_rules.dart';
+import 'package:livenow/ui/time_format.dart';
 
 DateTime t(int h, [int m = 0, int s = 0]) => DateTime.utc(2026, 10, 10, h, m, s);
 ChainNeighbor n(DateTime s, [DateTime? e, bool allDay = false]) =>
     ChainNeighbor(startAt: s, endAt: e, isAllDay: allDay);
 
 void main() {
+  setUpAll(initPostponeTimeZoneData);
+
   test('after: starts at the latest previous end, keeps the length', () {
     final r = scheduleAfterPrevious(
       [n(t(12), t(13)), n(t(9), t(14))],
@@ -120,5 +124,67 @@ void main() {
       currentEnd: t(2),
     )!;
     expect(r.start, t(10));
+  });
+
+  group('all-day rules (app zone is UTC+3)', () {
+    // Local wall times as UTC instants.
+    DateTime w(int d, [int h = 0, int m = 0]) =>
+        utcFromWall(DateTime.utc(2026, 10, d, h, m));
+    DateTime day(int d) => w(d);
+    ChainNeighbor timed(DateTime s, DateTime e) =>
+        ChainNeighbor(startAt: s, endAt: e);
+    ChainNeighbor allDay(DateTime d) =>
+        ChainNeighbor(startAt: d, endAt: null, isAllDay: true);
+
+    test('after previous: the day after the latest neighbour day', () {
+      expect(
+        allDayAfterPrevious([timed(w(12, 9), w(12, 10)), allDay(day(10))]),
+        day(13),
+      );
+      expect(
+        allDayAfterPrevious([timed(w(10, 9), w(10, 10)), allDay(day(14))]),
+        day(15),
+      );
+    });
+
+    test('a timed neighbour spanning midnight counts its END day', () {
+      expect(allDayAfterPrevious([timed(w(12, 22), w(13, 1))]), day(14));
+      // An end exactly at midnight still belongs to the day before.
+      expect(allDayAfterPrevious([timed(w(12, 22), w(13))]), day(13));
+    });
+
+    test('before next: the day before the earliest neighbour day', () {
+      expect(
+        allDayBeforeNext([timed(w(20, 8), w(20, 9)), allDay(day(18))]),
+        day(17),
+      );
+      expect(allDayBeforeNext([timed(w(20, 0, 30), w(20, 1))]), day(19));
+    });
+
+    test('neighbours without a time take no part; none = null', () {
+      const noTime = ChainNeighbor(startAt: null, endAt: null);
+      expect(allDayAfterPrevious([noTime]), isNull);
+      expect(allDayAfterPrevious(const []), isNull);
+      expect(allDayBeforeNext([noTime]), isNull);
+    });
+
+    test('month borders use calendar days', () {
+      final end = utcFromWall(DateTime.utc(2026, 10, 31, 10));
+      expect(
+        allDayAfterPrevious([ChainNeighbor(startAt: end, endAt: end)]),
+        utcFromWall(DateTime.utc(2026, 11, 1)),
+      );
+    });
+
+    test('the timed rules still ignore all-day neighbours', () {
+      expect(
+        scheduleAfterPrevious(
+          [allDay(day(10))],
+          currentStart: t(10),
+          currentEnd: t(11),
+        ),
+        isNull,
+      );
+    });
   });
 }

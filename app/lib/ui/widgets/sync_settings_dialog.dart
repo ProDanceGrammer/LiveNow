@@ -6,9 +6,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
+import '../../core/platform_info.dart' show isIOSPlatform;
 import '../../data/sync/http_transport.dart';
 import '../../domain/sync/sync_crypto.dart';
 import '../../domain/sync/sync_protocol.dart';
+import '../../domain/sync/unreachable.dart';
 import '../accounts/account_providers.dart';
 import '../dialog_stack.dart';
 import '../sync_providers.dart';
@@ -268,8 +270,8 @@ class _HubConnectTileState extends ConsumerState<_HubConnectTile> {
       _error = e.message;
     } on SyncAuthException {
       _error = 'The hub refused this PC. Restart the hub and try again.';
-    } on SyncUnreachable {
-      _error = 'The hub did not answer. Is it running?';
+    } on SyncUnreachable catch (e) {
+      _error = describeUnreachable(e.failures, isIOS: isIOSPlatform);
     } on Object catch (e) {
       _error = '$e';
     } finally {
@@ -748,10 +750,12 @@ class _ClientPanelState extends ConsumerState<_ClientPanel> {
           'new one on the PC. Also check that both clocks are right.';
     } on FormatException catch (e) {
       _error = e.message;
-    } on SyncUnreachable {
-      _error =
-          'Could not reach the PC. Is LiveNow open on it, and are both '
-          'devices on the same Wi-Fi?';
+    } on SyncUnreachable catch (e) {
+      _error = describeUnreachable(
+        e.failures,
+        isIOS: isIOSPlatform,
+        target: 'the PC',
+      );
     } on Object catch (e) {
       _error = '$e';
     } finally {

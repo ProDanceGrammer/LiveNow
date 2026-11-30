@@ -8,7 +8,6 @@ import '../../core/time_codec.dart';
 import '../../data/database.dart';
 import '../../domain/dependency_service.dart';
 import '../../domain/diary_transfer.dart';
-import '../../domain/done_rule.dart';
 import '../providers.dart';
 import '../undo.dart';
 import '../work_hours.dart';
@@ -18,8 +17,9 @@ import 'notes_editor.dart';
 /// The "What is done?" control in an action's Notes toolbar: a small "Blocks"
 /// field (codes found in action names, e.g. `KBT, Target:Jeremy`; empty = every
 /// tagged action) and the button that
-///  - finds the finished actions of the previous working day carrying those
-///    tags,
+///  - finds the tagged actions that touch the span from the end of the previous
+///    same action (same name and Blocks) to this one's start (no previous:
+///    the previous working day),
 ///  - appends them to the Notes as a "What is done?" checklist grouped by tag,
 ///  - and makes every one of them a Previous action of this action.
 /// The codes are saved on the action (`result_note`, a column nothing else uses).
@@ -111,34 +111,79 @@ class WhatIsDoneControlState extends ConsumerState<WhatIsDoneControl> {
       db.actionsTable,
     )..where((t) => t.id.equals(widget.actionId))).getSingleOrNull();
     if (self == null) return;
-    final reference = dateTimeFromDb(self.startAt) ?? DateTime.now().toUtc();
-    final range = previousWorkingDay(reference, weekdays, location);
-    if (range == null) {
+    final selfStart = dateTimeFromDb(self.startAt);
+    final nowUtc = DateTime.now().toUtc();
+    final windowEndForQuery = (selfStart ?? nowUtc).toUtc();
+    final selfKey = sameDiaryKey(self.name, _blocks.text);
+
+    // The previous same action: the latest timed action started before this
+    // one with the same name and Blocks. Only the few small columns the key
+    // needs are read, newest first, and the scan stops at the first match (an
+    // older one still counts: the window is then capped).
+    final earlier = await db
+        .customSelect(
+          'SELECT name, start_at, end_at, estimated_minutes, result_note '
+          'FROM actions WHERE is_all_day = 0 AND id <> ? AND start_at < ? '
+          'ORDER BY start_at DESC',
+          variables: [
+            Variable.withString(widget.actionId),
+            Variable.withString(dateTimeToDb(windowEndForQuery)!),
+          ],
+          readsFrom: {db.actionsTable},
+        )
+        .get();
+    DiaryPrevious? previous;
+    for (final r in earlier) {
+      if (sameDiaryKey(r.read<String>('name'), r.readNullable<String>('result_note')) !=
+          selfKey) {
+        continue;
+      }
+      previous = DiaryPrevious(
+        startAt: dateTimeFromDb(r.read<String>('start_at'))!,
+        endAt: dateTimeFromDb(r.readNullable<String>('end_at')),
+        legacyMinutes: r.readNullable<int>('estimated_minutes'),
+      );
+      break;
+    }
+    final window = diaryWindow(
+      selfStart: selfStart,
+      now: nowUtc,
+      previous: previous,
+      weekdays: weekdays,
+      location: location,
+    );
+    if (window == null) {
       showInfoToast(overlay, 'Pick at least one working day in Settings.');
       return;
     }
 
-    final nowUtc = DateTime.now().toUtc();
     final rows =
         await (db.select(db.actionsTable)..where(
               (t) =>
-                  t.isAllDay.equals(false) &
                   t.id.isNotValue(widget.actionId) &
-                  t.startAt.isBiggerOrEqualValue(
-                    dateTimeToDb(range.startUtc)!,
-                  ) &
-                  t.startAt.isSmallerThanValue(dateTimeToDb(range.endUtc)!),
+                  t.startAt.isSmallerThanValue(dateTimeToDb(window.endUtc)!) &
+                  // A long action ends inside the window; an all-day one (or
+                  // one without an end) may start up to a day before it.
+                  (t.endAt.isBiggerThanValue(dateTimeToDb(window.startUtc)!) |
+                      t.startAt.isBiggerOrEqualValue(
+                        dateTimeToDb(
+                          window.startUtc.subtract(const Duration(days: 2)),
+                        )!,
+                      )),
             ))
             .get();
     final candidates = <DiaryAction>[
       for (final r in rows)
-        if (isDoneBefore(
-          startAt: dateTimeFromDb(r.startAt),
-          endAt: dateTimeFromDb(r.endAt),
-          isAllDay: r.isAllDay,
-          done: r.done,
-          nowUtc: nowUtc,
-        ))
+        if (sameDiaryKey(r.name, r.resultNote) != selfKey &&
+            touchesWindow(
+              startAt: dateTimeFromDb(r.startAt),
+              endAt: dateTimeFromDb(r.endAt),
+              isAllDay: r.isAllDay,
+              legacyMinutes: r.estimatedMinutes,
+              windowStart: window.startUtc,
+              windowEnd: window.endUtc,
+              location: location,
+            ))
           DiaryAction(
             id: r.id,
             name: r.name,
@@ -146,14 +191,19 @@ class WhatIsDoneControlState extends ConsumerState<WhatIsDoneControl> {
           ),
     ];
     final diary = buildDiary(candidates, codes);
-    final day = tz.TZDateTime.from(range.startUtc, location);
-    final label = '${day.day}.${day.month}.${day.year}';
+    final String label;
+    if (window.fromPrevious) {
+      label = diaryWindowLabel(window.startUtc, window.endUtc, location);
+    } else {
+      final day = tz.TZDateTime.from(window.startUtc, location);
+      label = 'on ${day.day}.${day.month}.${day.year}';
+    }
     if (diary.isEmpty) {
       showInfoToast(
         overlay,
         codes.isEmpty
-            ? 'No finished tagged actions on $label.'
-            : 'No finished actions with these blocks on $label.',
+            ? 'No tagged actions $label.'
+            : 'No actions with these blocks $label.',
       );
       return;
     }
@@ -183,7 +233,7 @@ class WhatIsDoneControlState extends ConsumerState<WhatIsDoneControl> {
       }
     }
 
-    offerUndo(overlay, history, 'Added "What is done?" for $label', () async {
+    offerUndo(overlay, history, 'Added "What is done?" $label', () async {
       notes.undoLastEdit();
       for (final id in added) {
         await deps.removeDependency(
@@ -225,7 +275,7 @@ class WhatIsDoneControlState extends ConsumerState<WhatIsDoneControl> {
             visualDensity: VisualDensity.compact,
             padding: EdgeInsets.zero,
             constraints: const BoxConstraints(minWidth: 32, minHeight: 28),
-            tooltip: 'List what was done during previous working day',
+            tooltip: 'List what was done since the previous same action',
             onPressed: _run,
             icon: Semantics(
               label: 'What is done?',

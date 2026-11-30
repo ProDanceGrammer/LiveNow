@@ -13,7 +13,6 @@ import 'package:livenow/ui/widgets/action_editor.dart';
 import 'package:livenow/ui/widgets/direction_actions_panel.dart';
 import 'package:livenow/ui/widgets/growth_direction_dialog.dart';
 import 'package:livenow/ui/widgets/notes_editor.dart';
-import 'package:livenow/ui/widgets/section_block.dart';
 
 /// The reworked action edit menu: hint-only Name, Ctrl+Enter, hidden Time
 /// tracking, two-column Connected actions, opening related entities.
@@ -141,9 +140,7 @@ void main() {
     await open(tester, existing: await rowOf(tester, id));
 
     expect(find.text('Time tracking'), findsNothing);
-    final before = find.textContaining('Start: ');
-    expect(before, findsOneWidget);
-    expect(find.textContaining('Not set'), findsNWidgets(2));
+    expect(find.text('When: not set'), findsOneWidget);
 
     // Type a name, then press Start in the button row.
     await tester.enterText(find.byType(TextFormField).first, 'Walk typed');
@@ -155,7 +152,7 @@ void main() {
     expect(find.byType(ActionEditorDialog), findsOneWidget);
     expect(find.text('Time tracking'), findsNothing);
     expect(find.textContaining('Currently running'), findsNothing);
-    expect(find.textContaining('Not set'), findsNothing); // schedule reloaded
+    expect(find.text('When: not set'), findsNothing); // schedule reloaded
     expect(find.widgetWithText(TextFormField, 'Walk typed'), findsOneWidget);
     await tester.pump(const Duration(seconds: 6)); // the Undo snackbar
     await teardown(tester);
@@ -191,24 +188,17 @@ void main() {
     await teardown(tester);
   });
 
-  testWidgets('Manual parameters holds only the countable activity', (
-    tester,
-  ) async {
+  testWidgets('there is no Manual parameters section; the schedule is one '
+      'When line', (tester) async {
     setup(tester);
     final id = await seedAction(tester, 'Params');
     await open(tester, existing: await rowOf(tester, id));
 
-    expect(
-      find.widgetWithText(ExpansionTile, 'Manual parameters'),
-      findsOneWidget,
-    );
-    await tester.tap(find.text('Manual parameters'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('Postpone flexibility'), findsNothing);
-    expect(find.text('Depth (learning)'), findsNothing);
-    expect(find.text('Countable activity'), findsOneWidget);
-    // Directions and the All-day switch live outside it.
+    expect(find.text('Manual parameters'), findsNothing);
+    expect(find.byKey(const ValueKey('countableActivityField')), findsNothing);
+    expect(find.byKey(const ValueKey('editor-when')), findsOneWidget);
+    expect(find.textContaining('Duration: '), findsNothing);
+    // Directions and the All-day switch live in their own places.
     expect(
       find.descendant(
         of: find.widgetWithText(ExpansionTile, 'Growth directions'),
@@ -342,106 +332,6 @@ void main() {
     await teardown(tester);
   });
 
-  testWidgets('Countable activity lists templates without a same-name '
-      'activity and picking one creates it', (tester) async {
-    setup(tester);
-    final id = await seedAction(tester, 'Run');
-    await tester.runAsync(() async {
-      await db
-          .into(db.actionTemplatesTable)
-          .insert(
-            ActionTemplatesTableCompanion.insert(
-              id: 'tpl1',
-              name: 'Gym',
-              payload: '{}',
-            ),
-          );
-      await seedContainer
-          .read(actionServiceProvider)
-          .createCountableActivity('gym');
-      await db
-          .into(db.actionTemplatesTable)
-          .insert(
-            ActionTemplatesTableCompanion.insert(
-              id: 'tpl2',
-              name: 'Yoga',
-              payload: '{}',
-            ),
-          );
-    });
-    await open(tester, existing: await rowOf(tester, id));
-    await tester.tap(find.text('Manual parameters'));
-    await tester.pump(const Duration(milliseconds: 400));
-    await settle(tester);
-    final field = find.byKey(const ValueKey('countableActivityField'));
-    await tester.ensureVisible(field);
-    await tester.pump(const Duration(milliseconds: 400));
-    await tester.tap(field);
-    await tester.pump(const Duration(milliseconds: 400));
-    // The picker dialog: None on top, New activity... at the bottom.
-    expect(find.byKey(const ValueKey('activityNone')), findsOneWidget);
-    expect(find.byKey(const ValueKey('activityNew')), findsOneWidget);
-    expect(find.text('gym'), findsOneWidget);
-    expect(find.text('Gym (template)'), findsNothing); // has an activity
-    expect(find.text('Yoga (template)'), findsOneWidget);
-    await tester.tap(find.text('Yoga (template)').last);
-    await tester.pump(const Duration(milliseconds: 400));
-    await settle(tester);
-    final acts = (await tester.runAsync(
-      () => db.select(db.countableActivitiesTable).get(),
-    ))!;
-    expect(acts.map((a) => a.name), containsAll(['gym', 'Yoga']));
-    await teardown(tester);
-  });
-
-  testWidgets('Countable activity picker: search filters, None and New stay '
-      'pinned, None clears the choice', (tester) async {
-    setup(tester);
-    final id = await seedAction(tester, 'Run');
-    await tester.runAsync(() async {
-      final svc = seedContainer.read(actionServiceProvider);
-      final a = await svc.createCountableActivity('Swimming');
-      await svc.createCountableActivity('Reading');
-      await svc.setCountableActivity(id, a);
-    });
-    await open(tester, existing: await rowOf(tester, id));
-    await tester.tap(find.text('Manual parameters'));
-    await tester.pump(const Duration(milliseconds: 400));
-    await settle(tester);
-    expect(find.text('Swimming'), findsOneWidget); // in the closed field
-    await tester.ensureVisible(
-      find.byKey(const ValueKey('countableActivityField')),
-    );
-    await tester.pump(const Duration(milliseconds: 400));
-    await tester.tap(find.byKey(const ValueKey('countableActivityField')));
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('Reading'), findsOneWidget);
-    await tester.enterText(find.widgetWithText(TextField, 'Search'), 'READ');
-    await tester.pump();
-    expect(find.text('Reading'), findsOneWidget);
-    expect(
-      find.descendant(
-        of: find.byType(ListTile),
-        matching: find.text('Swimming'),
-      ),
-      findsNothing,
-    );
-    expect(find.byKey(const ValueKey('activityNone')), findsOneWidget);
-    expect(find.byKey(const ValueKey('activityNew')), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('activityNone')));
-    await tester.pump(const Duration(milliseconds: 400));
-    await settle(tester);
-    expect(
-      find.descendant(
-        of: find.byKey(const ValueKey('countableActivityField')),
-        matching: find.text('None'),
-      ),
-      findsOneWidget,
-    );
-    expect(find.text('Swimming'), findsNothing);
-    await teardown(tester);
-  });
-
   testWidgets('Action picker rows show the short schedule', (tester) async {
     setup(tester);
     final id = await seedAction(tester, 'Middle');
@@ -516,42 +406,4 @@ void main() {
     await teardown(tester);
   });
 
-  testWidgets('Manual parameters is a section block; a very long countable '
-      'activity name is shown whole without an overflow', (tester) async {
-    setup(tester);
-    final longName =
-        'A very long countable activity name that keeps going and going '
-        'until it certainly cannot fit on a single line of the dropdown';
-    await tester.runAsync(() async {
-      final svc = seedContainer.read(actionServiceProvider);
-      final act = await svc.createCountableActivity(longName);
-      final id = await svc.createAction(name: 'Chore');
-      await svc.setCountableActivity(id, act);
-    });
-    final row = (await tester.runAsync(
-      () => db.select(db.actionsTable).getSingle(),
-    ))!;
-    await open(tester, existing: row);
-
-    final title = find.text('Manual parameters');
-    expect(
-      find.ancestor(of: title, matching: find.byType(SectionBlock)),
-      findsOneWidget,
-    );
-    await tester.ensureVisible(title);
-    await tester.tap(title);
-    await tester.pump(const Duration(milliseconds: 400));
-    await settle(tester);
-
-    // The closed field shows the whole name (not clipped to one line).
-    expect(find.text(longName), findsOneWidget);
-    expect(tester.takeException(), isNull);
-    // All four section headers share the horizontal tile padding.
-    for (final t in tester.widgetList<ExpansionTile>(
-      find.byType(ExpansionTile),
-    )) {
-      expect(t.tilePadding, kSectionTilePadding);
-    }
-    await teardown(tester);
-  });
 }

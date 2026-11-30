@@ -138,13 +138,15 @@ void main() {
         ),
       );
       await settle(tester);
-      // Actions -> Calendar (full screen on a phone).
+      // Actions -> Calendar then the full-screen toggle.
       await tester.tap(
         find.descendant(
           of: find.byKey(const ValueKey('actions-switch')),
           matching: find.text('Calendar'),
         ),
       );
+      await settle(tester);
+      await tester.tap(find.byKey(const ValueKey('calendar-full-toggle')));
       await settle(tester);
       return tester.getRect(find.byType(CalendarView));
     }

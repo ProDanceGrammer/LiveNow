@@ -322,7 +322,9 @@ void main() {
       tester,
       () => db.select(db.budgetTransactionsTable).get(),
     )).single.id;
-    await tester.tap(find.byKey(ValueKey('budget-tx-$txId')));
+    await tester.tapAt(
+      tester.getTopLeft(find.byKey(ValueKey('budget-tx-$txId'))) + const Offset(40, 12),
+    );
     await settle(tester);
     await tester.tap(find.byKey(const ValueKey('tx-delete')));
     await settle(tester);
@@ -356,7 +358,9 @@ void main() {
       tester,
       () => db.select(db.budgetTransactionsTable).get(),
     )).single.id;
-    await tester.tap(find.byKey(ValueKey('budget-tx-$txId')));
+    await tester.tapAt(
+      tester.getTopLeft(find.byKey(ValueKey('budget-tx-$txId'))) + const Offset(40, 12),
+    );
     await settle(tester);
     await tester.tap(find.byKey(const ValueKey('tx-duplicate')));
     await settle(tester);

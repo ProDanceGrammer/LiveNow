@@ -12,6 +12,7 @@ import '../urgency_colors.dart';
 import 'action_editor.dart';
 import 'action_picker_dialog.dart';
 import 'app_toast.dart' show rootOverlayOf;
+import '../../domain/name_sort.dart';
 
 /// Linked actions ordered by pure distance from now (|start - now|, past and
 /// future interleaved); actions without a start come last, then by name.
@@ -33,7 +34,7 @@ List<ActionRow> sortLinkedActionsByDistance(
     } else if (dy != null) {
       return 1;
     }
-    return x.$1.name.toLowerCase().compareTo(y.$1.name.toLowerCase());
+    return compareIgnoringEmoji(x.$1.name, y.$1.name);
   });
   return [for (final k in keyed) k.$1];
 }

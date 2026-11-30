@@ -7,8 +7,8 @@ import 'package:livenow/data/database.dart';
 import 'package:livenow/domain/postpone_rules.dart';
 import 'package:livenow/ui/dialog_stack.dart';
 import 'package:livenow/ui/providers.dart';
+import 'package:livenow/ui/time_format.dart';
 import 'package:livenow/ui/widgets/action_editor.dart';
-import 'package:livenow/ui/widgets/date_time_field.dart';
 import 'package:livenow/ui/widgets/quick_time_edit_dialog.dart';
 
 /// A NEW action opens with Start = now and End = now + 60 min, the same button
@@ -68,11 +68,29 @@ void main() {
     await tester.pump(const Duration(milliseconds: 1));
   }
 
-  Finder field(String label) => find.byWidgetPredicate(
-    (w) => w is DateTimeField && w.label == label,
+  final whenLine = find.descendant(
+    of: find.byKey(const ValueKey('editor-when')),
+    matching: find.byType(Text),
   );
-  DateTime? value(WidgetTester tester, String label) =>
-      tester.widget<DateTimeField>(field(label)).value;
+
+  /// Start / End as the When line shows them (to the minute), as UTC instants.
+  /// Same-day lines read `When: 06-05-2030 08:00-08:40 (40 min)`, others
+  /// `When: 06-05-2030 08:00 - 07-05-2030 09:00 (25 hours 0 min)`.
+  DateTime? value(WidgetTester tester, String label) {
+    final text = tester.widget<Text>(whenLine).data!;
+    final m = RegExp(
+      r'^When: (\d\d)-(\d\d)-(\d{4}) (\d\d):(\d\d)(?:-(\d\d):(\d\d)| - (\d\d)-(\d\d)-(\d{4}) (\d\d):(\d\d))? \(',
+    ).firstMatch(text);
+    if (m == null) return null;
+    int g(int i) => int.parse(m.group(i)!);
+    DateTime wall(int y, int mo, int d, int h, int mi) =>
+        utcFromWall(DateTime.utc(y, mo, d, h, mi));
+    if (label == 'Start') return wall(g(3), g(2), g(1), g(4), g(5));
+    if (m.group(6) != null) return wall(g(3), g(2), g(1), g(6), g(7));
+    if (m.group(8) != null) return wall(g(10), g(9), g(8), g(11), g(12));
+    return null;
+  }
+
   Future<void> tapButton(WidgetTester tester, String tooltip) async {
     await tester.tap(find.byTooltip(tooltip));
     await tester.pump();
@@ -99,7 +117,7 @@ void main() {
     );
     expect(start.isBefore(floor), isFalse);
     expect(start.isAfter(after), isFalse);
-    expect(find.text('Duration: 1 hour'), findsOneWidget);
+    expect(find.textContaining('(1 hour)'), findsOneWidget);
     await unmount(tester);
   });
 
@@ -145,7 +163,7 @@ void main() {
     await tapButton(tester, 'Prolong 30 min');
     expect(value(tester, 'Start'), start);
     expect(value(tester, 'End'), end.add(const Duration(minutes: 30)));
-    expect(find.text('Duration: 1 hour 30 min'), findsOneWidget);
+    expect(find.textContaining('(1 hour 30 min)'), findsOneWidget);
     await unmount(tester);
   });
 
@@ -157,7 +175,7 @@ void main() {
     final before = DateTime.now().toUtc();
     await tapButton(tester, 'Start');
     final start = value(tester, 'Start')!;
-    expect(start.difference(before).inSeconds.abs(), lessThan(5));
+    expect(start.difference(before).inSeconds.abs(), lessThan(61));
     expect(
       value(tester, 'End')!.difference(start),
       const Duration(minutes: 60),
@@ -173,7 +191,7 @@ void main() {
     final before = DateTime.now().toUtc();
     await tapButton(tester, 'Finish');
     final end = value(tester, 'End')!;
-    expect(end.difference(before).inSeconds.abs(), lessThan(5));
+    expect(end.difference(before).inSeconds.abs(), lessThan(61));
     expect(end.difference(value(tester, 'Start')!), const Duration(minutes: 60));
     await unmount(tester);
   });
@@ -216,13 +234,15 @@ void main() {
     await unmount(tester);
   });
 
-  testWidgets('the date edit menu opens from the Start field and edits the form', (
+  testWidgets('the date edit menu opens from the When line (two rows) and edits the form', (
     tester,
   ) async {
     await open(tester);
-    await tester.tap(field('Start'));
+    await tester.tap(find.byKey(const ValueKey('editor-when')));
     await settle(tester);
     expect(find.byType(QuickTimeEditDialog), findsOneWidget);
+    expect(find.byKey(const ValueKey('time-start-minute')), findsOneWidget);
+    expect(find.byKey(const ValueKey('time-end-minute')), findsOneWidget);
     await tester.tap(find.text('Cancel').last);
     await settle(tester);
     expect(find.byType(QuickTimeEditDialog), findsNothing);

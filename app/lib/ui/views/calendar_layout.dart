@@ -270,6 +270,13 @@ CalendarSchedule resizedSchedule({
   return (startAt: startAt, endAt: newEnd);
 }
 
+/// The magnet edge of the red NOW line: [nowUtc] floored to the whole minute
+/// (an edge that stops on it gets a clean 14:37, not 14:37:23).
+DateTime nowMagnetEdge(DateTime nowUtc) {
+  final n = nowUtc.toUtc();
+  return DateTime.utc(n.year, n.month, n.day, n.hour, n.minute);
+}
+
 /// The result of [snapToNeighbours]: the (possibly shifted) schedule and the
 /// neighbour edge it locked onto (null = no snap).
 typedef SnapResult = ({CalendarSchedule schedule, DateTime? snappedTo});

@@ -298,6 +298,9 @@ void main() {
     );
     await tester.tap(find.text('new action'));
     await settle(tester, 600);
+    // The create row is pinned at the top of the "Add…" search dialog.
+    await tester.tap(find.widgetWithText(TextButton, 'Add…'));
+    await settle(tester, 600);
     await tester.tap(find.byKey(const ValueKey('metric-picker-new')));
     await settle(tester, 600);
     expect(find.byType(GrowthDirectionDialog), findsOneWidget);

@@ -110,13 +110,14 @@ void main() {
 
     // The direction has linked actions, so "Depends on" is hidden (they ARE
     // what it depends on); "Leads to" stays, with its + at the right of the
-    // title and a "New growth direction" button beside it.
+    // title.
     expect(find.text('Depends on'), findsNothing);
     final leads = tester.getRect(find.text('Leads to'));
     final plus = find.byTooltip('Add…');
     expect(plus, findsOneWidget);
     expect(tester.getRect(plus).left, greaterThanOrEqualTo(leads.right));
-    expect(find.byKey(const ValueKey('metric-picker-new')), findsOneWidget);
+    // The create row lives in the search dialog, not beside the + any more.
+    expect(find.byKey(const ValueKey('metric-picker-new')), findsNothing);
     expect(find.text('Add…'), findsNothing); // no text button below the chips
 
     // Linked actions: a list to the RIGHT of the settings, at the same height.
@@ -362,15 +363,18 @@ void main() {
     // Without linked actions both lists are there, each with a "New" button.
     expect(find.text('Depends on'), findsOneWidget);
     expect(find.text('Leads to'), findsOneWidget);
-    final newButtons = find.byKey(const ValueKey('metric-picker-new'));
-    expect(newButtons, findsNWidgets(2));
+    expect(find.byKey(const ValueKey('metric-picker-new')), findsNothing);
 
-    // "New" in Depends on: a direction dialog opens on top, saving it adds the
-    // new direction to that list.
-    await tester.tap(newButtons.first);
+    // "+" in Depends on opens the search dialog; its pinned "+ New growth
+    // direction…" row opens a direction dialog on top, saving it adds the new
+    // direction to that list.
+    await tester.tap(find.byTooltip('Add…').first);
     await tester.pump(const Duration(milliseconds: 500));
     await settle(tester);
-    expect(find.byType(AlertDialog), findsNWidgets(2));
+    await tester.tap(find.byKey(const ValueKey('metric-picker-new')));
+    await tester.pump(const Duration(milliseconds: 500));
+    await settle(tester);
+    expect(find.byType(AlertDialog), findsNWidgets(3));
     await tester.enterText(
       find
           .descendant(

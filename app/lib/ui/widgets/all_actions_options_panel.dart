@@ -14,6 +14,7 @@ import 'glass.dart';
 import 'metric_picker.dart';
 import 'param_icons.dart';
 import 'sort_icons.dart';
+import '../../domain/name_sort.dart';
 
 /// The collapsible panel under the All list's search field: waterfall sort
 /// chips and the filters. It only edits the providers; the rules live in
@@ -569,7 +570,7 @@ class _ActionFilterPickerDialogState
         if (q.isEmpty || a.name.toLowerCase().contains(q)) a,
     ];
     final sorted = [...shown]
-      ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+      ..sort((a, b) => compareIgnoringEmoji(a.name, b.name));
     final capped = sorted.take(200).toList();
     return AlertDialog(
       title: const Text('Choose an action'),

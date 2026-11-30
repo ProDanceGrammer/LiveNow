@@ -546,6 +546,8 @@ class _FlakyService extends ActionService {
     List<String> metricIds = const [],
     String? planItemId,
     String? planKey,
+    String? notifications,
+    bool notificationsOff = false,
     String? id,
   }) {
     if (failing()) {
@@ -564,6 +566,8 @@ class _FlakyService extends ActionService {
       metricIds: metricIds,
       planItemId: planItemId,
       planKey: planKey,
+      notifications: notifications,
+      notificationsOff: notificationsOff,
       id: id,
     );
   }

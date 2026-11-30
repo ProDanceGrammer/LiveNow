@@ -57,7 +57,10 @@ void main() {
     ),
   );
 
-  Future<void> mount(WidgetTester tester) async {
+  Future<void> mount(
+    WidgetTester tester, {
+    Future<void> Function()? seed,
+  }) async {
     tester.view.physicalSize = const Size(1400, 1700);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -73,6 +76,7 @@ void main() {
       run = await daily('Run', [sport]);
       swim = await daily('Swim', [sport]);
       cook = await daily('Cook', const []);
+      await seed?.call();
     });
     await tester.pumpWidget(
       ProviderScope(
@@ -129,6 +133,10 @@ void main() {
     expect(find.textContaining('Summer'), findsOneWidget);
 
     await tester.tap(find.byKey(ValueKey('plan-collection-delete-$sport')));
+    await settle(tester);
+    await tester.tap(
+      find.byKey(const ValueKey('plan-collection-delete-confirm')),
+    );
     await settle(tester);
     expect(find.byKey(ValueKey('plan-collection-$sport')), findsNothing);
     // Run and Swim stay on the calendar (no collection = always shown).
@@ -190,6 +198,102 @@ void main() {
     await tester.tap(find.byKey(ValueKey('plan-confirm-collection-$sport')));
     await settle(tester);
     expect(on('plan-confirm-item-$run'), isTrue);
+    await unmount(tester);
+  });
+
+  testWidgets('deleting a collection asks first; Cancel keeps it', (
+    tester,
+  ) async {
+    await mount(tester);
+    await tester.tap(find.byKey(const ValueKey('plan-bar-collections')));
+    await settle(tester);
+    await tester.tap(find.byKey(ValueKey('plan-collection-delete-$sport')));
+    await settle(tester);
+    expect(find.text('Delete collection "Sport"?'), findsOneWidget);
+    expect(find.textContaining('Its 2 plan items stay'), findsOneWidget);
+    await tester.tap(
+      find.byKey(const ValueKey('plan-collection-delete-cancel')),
+    );
+    await settle(tester);
+    expect(find.byKey(ValueKey('plan-collection-$sport')), findsOneWidget);
+
+    await tester.tap(find.byKey(ValueKey('plan-collection-delete-$sport')));
+    await settle(tester);
+    await tester.tap(
+      find.byKey(const ValueKey('plan-collection-delete-confirm')),
+    );
+    await settle(tester);
+    expect(find.byKey(ValueKey('plan-collection-$sport')), findsNothing);
+    await unmount(tester);
+  });
+
+  testWidgets('Confirm plan search: item, collection and direction names', (
+    tester,
+  ) async {
+    late String yoga;
+    await mount(
+      tester,
+      seed: () async {
+        await db
+            .into(db.metricsTable)
+            .insert(MetricsTableCompanion.insert(id: 'm1', name: 'Flexibility'));
+        yoga = await plans.saveItem(
+          PlanItemInput(
+            name: 'Stretch',
+            kind: PlanKind.cycle,
+            startDate: planDate(2026, 1, 5),
+            templateMetricIds: const ['m1'],
+            cycle: const CycleRule(
+              cycleDays: 1,
+              occurrences: [
+                CycleOccurrence(day: 0, startMin: 8 * 60, durationMin: 20),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+    await tester.tap(find.byKey(const ValueKey('plan-bar-confirm')));
+    await settle(tester);
+    Finder item(String id) => find.byKey(ValueKey('plan-confirm-item-$id'));
+    final search = find.descendant(
+      of: find.byKey(const ValueKey('plan-confirm-search')),
+      matching: find.byType(TextField),
+    );
+
+    // By item name: only Cook; both collection groups disappear.
+    await tester.enterText(search, 'cook');
+    await settle(tester);
+    expect(item(cook), findsOneWidget);
+    expect(item(run), findsNothing);
+    expect(item(yoga), findsNothing);
+    expect(find.byKey(ValueKey('plan-confirm-collection-$sport')), findsNothing);
+
+    // By collection name: both of its items, not the loose ones.
+    await tester.enterText(search, 'sport');
+    await settle(tester);
+    expect(item(run), findsOneWidget);
+    expect(item(swim), findsOneWidget);
+    expect(item(cook), findsNothing);
+    expect(
+      find.byKey(const ValueKey('plan-confirm-collection-none')),
+      findsNothing,
+    );
+
+    // By the growth direction of the item's template.
+    await tester.enterText(search, 'flexib');
+    await settle(tester);
+    expect(item(yoga), findsOneWidget);
+    expect(item(run), findsNothing);
+
+    // None acts on the visible item only; the others stay ticked.
+    await tester.tap(find.byKey(const ValueKey('plan-confirm-none')));
+    await settle(tester);
+    await tester.enterText(search, '');
+    await settle(tester);
+    bool on(String id) =>
+        tester.widget<CheckboxListTile>(item(id)).value == true;
+    expect([on(yoga), on(run), on(swim), on(cook)], [false, true, true, true]);
     await unmount(tester);
   });
 

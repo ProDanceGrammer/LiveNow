@@ -1,3 +1,4 @@
+import '../core/local_time.dart';
 import 'duration_rules.dart';
 
 /// "Set after previous actions" / "Set before next action": where an action
@@ -16,8 +17,28 @@ class ChainNeighbor {
   final DateTime? endAt;
   final bool isAllDay;
 
-  /// Neighbours without a time, and all-day ones, take no part.
+  /// Neighbours without a time, and all-day ones, take no part in the TIMED
+  /// rules ([scheduleAfterPrevious] / [scheduleBeforeNext]).
   bool get counts => startAt != null && !isAllDay;
+
+  /// Neighbours without a time take no part in the ALL-DAY rules; timed and
+  /// all-day ones both count.
+  bool get countsForAllDay => startAt != null;
+
+  /// UTC midnight of the (local) day this neighbour occupies first.
+  DateTime get firstDay => localDayStart(startAt!);
+
+  /// UTC midnight of the (local) day this neighbour occupies last: an all-day
+  /// one its day; a timed one the day of its end (an end exactly at midnight
+  /// still belongs to the day before).
+  DateTime get lastDay {
+    if (isAllDay) return localDayStart(startAt!);
+    final e = effectiveEnd;
+    final day = localDayStart(e);
+    return (day == e && e.isAfter(startAt!))
+        ? localDayStart(e.subtract(const Duration(milliseconds: 1)))
+        : day;
+  }
 
   DateTime get effectiveEnd => endAt ?? startAt!.add(defaultActionDuration);
 }
@@ -64,6 +85,32 @@ Duration _length(DateTime? start, DateTime? end) =>
     start: earliest.subtract(_length(currentStart, currentEnd)),
     end: earliest,
   );
+}
+
+/// All-day action, "after previous": the day after the LATEST previous
+/// neighbour's last day (timed or all-day neighbours both count). Returns the
+/// UTC instant of that local midnight (the action's start; it has no end), or
+/// null when no previous action has a time.
+DateTime? allDayAfterPrevious(Iterable<ChainNeighbor> previous) {
+  DateTime? latest;
+  for (final p in previous) {
+    if (!p.countsForAllDay) continue;
+    final d = p.lastDay;
+    if (latest == null || d.isAfter(latest)) latest = d;
+  }
+  return latest == null ? null : calendarAddDays(latest, 1);
+}
+
+/// All-day action, "before next": the day before the EARLIEST next
+/// neighbour's first day. Null when no next action has a time.
+DateTime? allDayBeforeNext(Iterable<ChainNeighbor> next) {
+  DateTime? earliest;
+  for (final n in next) {
+    if (!n.countsForAllDay) continue;
+    final d = n.firstDay;
+    if (earliest == null || d.isBefore(earliest)) earliest = d;
+  }
+  return earliest == null ? null : calendarAddDays(earliest, -1);
 }
 
 /// Where a NEW action of [length] goes directly before ([before]) or after the
