@@ -371,17 +371,26 @@ List<TemplateSortKey> templateSortFromJson(Map<String, Object?> j) =>
 
 // ---- People -----------------------------------------------------------------
 
-Map<String, Object?> peopleSortToJson(PeopleSort sort, bool ascending) => {
-  'field': sort.name,
-  'asc': ascending,
+Map<String, Object?> peopleSortToJson(List<PeopleSortKey> sort) => {
+  'keys': encodeSortKeys<PeopleSortKey>(
+    sort,
+    (k) => k.field.name,
+    (k) => k.ascending,
+  ),
 };
 
-({PeopleSort sort, bool ascending}) peopleSortFromJson(
-  Map<String, Object?> j,
-) => (
-  sort: _byName(PeopleSort.values, j['field']) ?? PeopleSort.name,
-  ascending: j['asc'] != false,
-);
+/// Reads the key list; the older single-key JSON (`field` / `asc`) still works.
+List<PeopleSortKey> peopleSortFromJson(Map<String, Object?> j) {
+  if (j['keys'] is List) {
+    return decodeSortKeys<PeopleSortKey>(j['keys'], (f, asc) {
+      final field = _byName(PeopleSort.values, f);
+      return field == null ? null : PeopleSortKey(field, ascending: asc);
+    });
+  }
+  final field = _byName(PeopleSort.values, j['field']);
+  if (field == null) return kDefaultPeopleSort;
+  return [PeopleSortKey(field, ascending: j['asc'] != false)];
+}
 
 Map<String, Object?> peopleFilterToJson(PeopleFilter f) => {
   'closeness': f.closenessIds.toList()..sort(),

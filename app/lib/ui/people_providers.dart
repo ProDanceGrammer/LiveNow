@@ -54,13 +54,11 @@ enum PeopleTab {
 /// Sort and filters of one People view (the search text lives in the screen).
 class PeopleViewState {
   const PeopleViewState({
-    this.sort = PeopleSort.name,
-    this.ascending = true,
+    this.sort = kDefaultPeopleSort,
     this.filter = const PeopleFilter(),
   });
 
-  final PeopleSort sort;
-  final bool ascending;
+  final List<PeopleSortKey> sort;
 
   /// Its `search` is ignored here (the screen adds it).
   final PeopleFilter filter;
@@ -71,16 +69,15 @@ class PeopleViewState {
       filter.overdueOnly ||
       filter.birthdayScheduled != null;
 
-  bool get isDefault => sort == PeopleSort.name && ascending && !filterActive;
+  bool get sortIsDefault =>
+      sort.isEmpty || (sort.length == 1 && sort.first == kDefaultPeopleSort[0]);
 
-  PeopleViewState copyWith({
-    PeopleSort? sort,
-    bool? ascending,
-    PeopleFilter? filter,
-  }) => PeopleViewState(
-    sort: sort ?? this.sort,
-    ascending: ascending ?? this.ascending,
-    filter: filter ?? this.filter,
+  bool get isDefault => sortIsDefault && !filterActive;
+
+  PeopleViewState copyWith({List<PeopleSortKey>? sort, PeopleFilter? filter}) =>
+      PeopleViewState(
+        sort: sort ?? this.sort,
+        filter: filter ?? this.filter,
   );
 }
 

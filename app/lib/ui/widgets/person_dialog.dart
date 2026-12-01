@@ -2,21 +2,26 @@ import 'dart:io' show Platform;
 
 import 'package:drift/drift.dart' show Value;
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/number_rules.dart';
 import '../../core/text_rules.dart';
 import '../../data/database.dart';
+import '../../domain/action_service.dart' show ActionDraft;
+import '../../domain/app_settings_service.dart';
 import '../../domain/people_rules.dart';
 import '../../domain/people_service.dart';
 import '../account_icon_codec.dart';
 import '../dialog_stack.dart';
+import '../layout.dart';
 import '../open_entity.dart';
 import '../people_providers.dart';
 import '../time_format.dart' show formatDate, wallFromUtc;
 import '../undo.dart' show offerUndo, undoHistoryProvider;
+import 'action_editor.dart';
+import 'action_picker_dialog.dart';
 import 'app_toast.dart';
+import 'birthday_wheel_picker.dart';
 import 'emoji_picker_button.dart';
 import 'people_lists_dialogs.dart';
 import 'person_icon.dart';
@@ -43,21 +48,18 @@ class _PersonDialogState extends ConsumerState<PersonDialog> {
   final _form = GlobalKey<FormState>();
   late final _name = TextEditingController(text: widget.existing?.name ?? '');
   late final _emoji = TextEditingController();
-  late final _day = TextEditingController(
-    text: widget.existing?.birthDay?.toString() ?? '',
-  );
-  late final _month = TextEditingController(
-    text: widget.existing?.birthMonth?.toString() ?? '',
-  );
-  late final _year = TextEditingController(
-    text: widget.existing?.birthYear?.toString() ?? '',
-  );
   late final _note = TextEditingController(text: widget.existing?.note ?? '');
 
   /// The stored picture (`png:<base64>`), or null.
   String? _picture;
   String? _closenessId;
   String? _frequencyId;
+  int? _bDay;
+  int? _bMonth;
+  int? _bYear;
+
+  /// Desktop: save the day and month only, whatever year was picked.
+  bool _noYear = false;
   String? _nameError;
   String? _birthdayError;
   String? _iconError;
@@ -76,6 +78,10 @@ class _PersonDialogState extends ConsumerState<PersonDialog> {
       }
       _closenessId = p.closenessId;
       _frequencyId = p.frequencyId;
+      _bDay = p.birthDay;
+      _bMonth = p.birthMonth;
+      _bYear = p.birthYear;
+      _noYear = p.birthDay != null && p.birthYear == null;
       _loadInteractions(p.id);
     }
   }
@@ -94,7 +100,7 @@ class _PersonDialogState extends ConsumerState<PersonDialog> {
 
   @override
   void dispose() {
-    for (final c in [_name, _emoji, _day, _month, _year, _note]) {
+    for (final c in [_name, _emoji, _note]) {
       c.dispose();
     }
     super.dispose();
@@ -152,55 +158,112 @@ class _PersonDialogState extends ConsumerState<PersonDialog> {
     }
   }
 
-  /// Day / month / year as ints (null = empty); sets [_birthdayError].
-  ({int? day, int? month, int? year})? _readBirthday() {
-    int? parse(TextEditingController c) {
-      final t = c.text.trim();
-      return t.isEmpty ? null : int.tryParse(t);
-    }
+  bool get _hasBirthday => _bDay != null && _bMonth != null;
 
-    final empty = [_day, _month, _year].map((c) => c.text.trim().isEmpty);
-    final bad = [_day, _month, _year].any(
-      (c) => c.text.trim().isNotEmpty && int.tryParse(c.text.trim()) == null,
+  /// "12 March 1990", "12 March" or "Not set".
+  String get _birthdayText {
+    if (!_hasBirthday) return 'Not set';
+    final y = _noYear || _bYear == null ? '' : ' $_bYear';
+    return '$_bDay ${kMonthNames[_bMonth! - 1]}$y';
+  }
+
+  Future<void> _pickBirthday() async {
+    if (usePhoneLayout(context)) {
+      final v = await BirthdayWheelPicker.show(
+        context,
+        day: _bDay,
+        month: _bMonth,
+        year: _bYear,
+      );
+      if (v == null || !mounted) return;
+      setState(() {
+        _bDay = v.day;
+        _bMonth = v.month;
+        _bYear = v.year;
+        _noYear = v.year == null;
+        _birthdayError = null;
+      });
+      return;
+    }
+    final now = DateTime.now();
+    final last = DateTime(now.year, 12, 31);
+    var initial = _hasBirthday
+        ? DateTime(_bYear ?? 2000, _bMonth!, _bDay!)
+        : now;
+    if (initial.isAfter(last)) initial = last;
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: DateTime(1900),
+      lastDate: last,
     );
-    if (bad) {
-      _birthdayError = 'Use whole numbers';
-      return null;
-    }
-    if (empty.every((e) => e)) {
+    if (picked == null || !mounted) return;
+    setState(() {
+      _bDay = picked.day;
+      _bMonth = picked.month;
+      _bYear = _noYear ? null : picked.year;
       _birthdayError = null;
-      return (day: null, month: null, year: null);
-    }
-    final day = parse(_day), month = parse(_month), year = parse(_year);
-    if (day == null || month == null) {
-      _birthdayError = year != null && day == null && month == null
-          ? 'A birth year needs a day and a month'
-          : 'Give both the day and the month';
-      return null;
-    }
-    if (month < 1 || month > 12) {
-      _birthdayError = 'The month must be between 1 and 12';
-      return null;
-    }
-    final last = DateTime.utc(2000, month + 1, 0).day;
-    if (day < 1 || day > last) {
-      _birthdayError = 'That day does not exist in that month';
-      return null;
-    }
-    if (year != null && (year < 1 || year > 9999)) {
-      _birthdayError = 'The year must be between 1 and 9999';
-      return null;
-    }
+    });
+  }
+
+  void _clearBirthday() => setState(() {
+    _bDay = _bMonth = _bYear = null;
+    _noYear = false;
     _birthdayError = null;
-    return (day: day, month: month, year: year);
+  });
+
+  Future<void> _toggleNoYear(bool on) async {
+    setState(() => _noYear = on);
+    // Unticked with no year known: choose the year now.
+    if (!on && _bYear == null) await _pickBirthday();
+  }
+
+  Widget _birthdayField() {
+    final theme = Theme.of(context);
+    return Row(
+      children: [
+        Expanded(
+          child: InkWell(
+            key: const ValueKey('person-birthday-field'),
+            borderRadius: BorderRadius.circular(8),
+            onTap: _pickBirthday,
+            child: InputDecorator(
+              decoration: const InputDecoration(
+                isDense: true,
+                suffixIcon: Icon(Icons.calendar_month_outlined, size: 20),
+              ),
+              child: Text(
+                _birthdayText,
+                key: const ValueKey('person-birthday-text'),
+                style: _hasBirthday
+                    ? theme.textTheme.bodyLarge
+                    : theme.textTheme.bodyLarge?.copyWith(
+                        color: theme.hintColor,
+                      ),
+              ),
+            ),
+          ),
+        ),
+        if (_hasBirthday)
+          IconButton(
+            key: const ValueKey('person-birthday-clear'),
+            tooltip: 'Clear the birthday',
+            icon: const Icon(Icons.close),
+            onPressed: _clearBirthday,
+          ),
+      ],
+    );
   }
 
   Future<void> _save() async {
     setState(() => _nameError = null);
     final valid = _form.currentState!.validate();
-    final birthday = _readBirthday();
-    setState(() {});
-    if (!valid || birthday == null) return;
+    final birthday = (
+      day: _bDay,
+      month: _bMonth,
+      year: _noYear ? null : _bYear,
+    );
+    if (!valid) return;
     final navigator = Navigator.of(context);
     final overlay = rootOverlayOf(context);
     final history = ref.read(undoHistoryProvider.notifier);
@@ -359,21 +422,74 @@ class _PersonDialogState extends ConsumerState<PersonDialog> {
     );
   }
 
-  Widget _numField(
-    Key key,
-    TextEditingController c,
-    String label,
-    double width,
-  ) => SizedBox(
-    width: width,
-    child: TextField(
-      key: key,
-      controller: c,
-      keyboardType: TextInputType.number,
-      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-      decoration: InputDecoration(labelText: label, isDense: true),
-    ),
-  );
+  /// "New..." opens the action editor with "Meet +Name" typed in; "Link
+  /// existing action..." appends " +Name" to a chosen action.
+  Widget _interactionButtons() {
+    final saved = widget.existing != null;
+    Widget tip(Widget child) =>
+        saved ? child : Tooltip(message: 'Save the person first', child: child);
+    return Wrap(
+      spacing: 8,
+      runSpacing: 4,
+      children: [
+        tip(
+          OutlinedButton.icon(
+            key: const ValueKey('person-interaction-new'),
+            icon: const Icon(Icons.add, size: 18),
+            label: const Text('New…'),
+            onPressed: saved ? _newInteraction : null,
+          ),
+        ),
+        tip(
+          OutlinedButton.icon(
+            key: const ValueKey('person-interaction-link'),
+            icon: const Icon(Icons.link, size: 18),
+            label: const Text('Link existing action…'),
+            onPressed: saved ? _linkInteraction : null,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _newInteraction() async {
+    final p = widget.existing!;
+    final service = ref.read(peopleServiceProvider);
+    final prefix = await service.settings.get(AppSettingKeys.meetPrefix);
+    if (!mounted) return;
+    await ActionEditorDialog.show(
+      context,
+      initialDraft: ActionDraft(name: '$prefix+${p.name}'),
+    );
+    if (mounted) await _loadInteractions(p.id);
+  }
+
+  Future<void> _linkInteraction() async {
+    final p = widget.existing!;
+    final overlay = rootOverlayOf(context);
+    final history = ref.read(undoHistoryProvider.notifier);
+    final service = ref.read(peopleServiceProvider);
+    final picked = await ActionPickerDialog.show(
+      context,
+      excludeIds: {for (final i in _interactions) i.actionId},
+    );
+    if (picked == null) return;
+    final undo = await service.linkAction(picked.id, p.id);
+    if (undo == null) {
+      showInfoToast(overlay, '"${picked.name}" already mentions +${p.name}.');
+    } else {
+      offerUndo(
+        overlay,
+        history,
+        'Linked "${picked.name}" to +${p.name}',
+        () async {
+          await undo();
+          if (mounted) await _loadInteractions(p.id);
+        },
+      );
+    }
+    if (mounted) await _loadInteractions(p.id);
+  }
 
   Widget _interactionList() {
     final theme = Theme.of(context);
@@ -406,7 +522,6 @@ class _PersonDialogState extends ConsumerState<PersonDialog> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final existing = widget.existing;
-    final year = int.tryParse(_year.text.trim());
     return AlertDialog(
       key: const ValueKey('person-dialog'),
       title: Row(
@@ -509,36 +624,17 @@ class _PersonDialogState extends ConsumerState<PersonDialog> {
                 const SizedBox(height: 12),
                 Text('Birthday', style: theme.textTheme.titleSmall),
                 const SizedBox(height: 4),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    _numField(
-                      const ValueKey('person-birth-day'),
-                      _day,
-                      'Day',
-                      72,
-                    ),
-                    _numField(
-                      const ValueKey('person-birth-month'),
-                      _month,
-                      'Month',
-                      80,
-                    ),
-                    _numField(
-                      const ValueKey('person-birth-year'),
-                      _year,
-                      'Year (optional)',
-                      130,
-                    ),
-                    if (year != null)
-                      Text(
-                        'Born $year',
-                        style: theme.textTheme.bodySmall,
-                      ),
-                  ],
-                ),
+                _birthdayField(),
+                if (_hasBirthday && !usePhoneLayout(context))
+                  CheckboxListTile(
+                    key: const ValueKey('person-birthday-no-year'),
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    title: const Text('No year'),
+                    value: _noYear,
+                    onChanged: (v) => _toggleNoYear(v ?? false),
+                  ),
                 if (_birthdayError != null)
                   Padding(
                     padding: const EdgeInsets.only(top: 6),
@@ -556,15 +652,14 @@ class _PersonDialogState extends ConsumerState<PersonDialog> {
                   maxLines: 5,
                   decoration: const InputDecoration(labelText: 'Note'),
                 ),
-                if (existing != null) ...[
-                  const SizedBox(height: 16),
-                  Text(
-                    'Interactions (${_interactions.length})',
-                    style: theme.textTheme.titleSmall,
-                  ),
-                  const SizedBox(height: 4),
-                  _interactionList(),
-                ],
+                const SizedBox(height: 16),
+                Text(
+                  'Interactions (${_interactions.length})',
+                  style: theme.textTheme.titleSmall,
+                ),
+                const SizedBox(height: 4),
+                if (existing != null) _interactionList(),
+                _interactionButtons(),
               ],
             ),
           ),

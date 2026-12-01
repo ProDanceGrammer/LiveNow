@@ -124,7 +124,7 @@ SavedViewHooks allActionsViewHooks(WidgetRef ref) => SavedViewHooks(
   },
 );
 
-/// People views: one sort field and the filters of the tab's [PeopleViewState].
+/// People views: the sort levels and the filters of the tab's [PeopleViewState].
 SavedViewHooks peopleViewHooks(WidgetRef ref, PeopleTab tab) {
   final provider = peopleViewProvider(tab);
   return SavedViewHooks(
@@ -133,17 +133,16 @@ SavedViewHooks peopleViewHooks(WidgetRef ref, PeopleTab tab) {
         : ViewScreens.peopleAll,
     readSort: () {
       final v = ref.read(provider);
-      return peopleSortToJson(v.sort, v.ascending);
+      return peopleSortToJson(v.sort);
     },
     applySort: (j) {
-      final r = peopleSortFromJson(j);
       ref.read(provider.notifier).state = ref
           .read(provider)
-          .copyWith(sort: r.sort, ascending: r.ascending);
+          .copyWith(sort: peopleSortFromJson(j));
     },
     clearSort: () => ref.read(provider.notifier).state = ref
         .read(provider)
-        .copyWith(sort: PeopleSort.name, ascending: true),
+        .copyWith(sort: kDefaultPeopleSort),
     readFilter: () => peopleFilterToJson(ref.read(provider).filter),
     applyFilter: (j) {
       final f = peopleFilterFromJson(

@@ -10,6 +10,21 @@ import 'package:flutter/material.dart';
 OverlayState rootOverlayOf(BuildContext context) =>
     Overlay.of(context, rootOverlay: true);
 
+/// One more line of a toast: `[leading][name][trailing]`, [name] tappable.
+class ToastLine {
+  const ToastLine({
+    required this.leading,
+    required this.name,
+    this.trailing = '',
+    this.onNameTap,
+  });
+
+  final String leading;
+  final String name;
+  final String trailing;
+  final VoidCallback? onNameTap;
+}
+
 class _ActiveToast {
   final OverlayEntry entry;
   final VoidCallback onClosed;
@@ -54,6 +69,7 @@ void showAppToast(
   VoidCallback? onAction,
   VoidCallback? onClosed,
   Duration duration = const Duration(seconds: 5),
+  List<ToastLine> extraLines = const [],
 }) {
   _active?.close();
   late final _ActiveToast toast;
@@ -63,6 +79,7 @@ void showAppToast(
       name: name,
       trailing: trailing,
       onNameTap: onNameTap,
+      extraLines: extraLines,
       actionLabel: actionLabel,
       onAction: onAction == null
           ? null
@@ -139,6 +156,7 @@ class _ToastContent extends StatefulWidget {
   final String? name;
   final String trailing;
   final VoidCallback? onNameTap;
+  final List<ToastLine> extraLines;
   final String? actionLabel;
   final VoidCallback? onAction;
   final Duration duration;
@@ -150,6 +168,7 @@ class _ToastContent extends StatefulWidget {
     required this.name,
     required this.trailing,
     required this.onNameTap,
+    required this.extraLines,
     required this.actionLabel,
     required this.onAction,
     required this.duration,
@@ -164,6 +183,7 @@ class _ToastContent extends StatefulWidget {
 class _ToastContentState extends State<_ToastContent> {
   late final Timer _timer;
   TapGestureRecognizer? _tap;
+  final List<TapGestureRecognizer?> _extraTaps = [];
 
   void _onInset() {
     if (mounted) setState(() {});
@@ -177,6 +197,11 @@ class _ToastContentState extends State<_ToastContent> {
     if (widget.onNameTap != null) {
       _tap = TapGestureRecognizer()..onTap = widget.onNameTap;
     }
+    for (final l in widget.extraLines) {
+      _extraTaps.add(
+        l.onNameTap == null ? null : (TapGestureRecognizer()..onTap = l.onNameTap),
+      );
+    }
   }
 
   @override
@@ -184,6 +209,9 @@ class _ToastContentState extends State<_ToastContent> {
     toastBottomInset.removeListener(_onInset);
     _timer.cancel();
     _tap?.dispose();
+    for (final t in _extraTaps) {
+      t?.dispose();
+    }
     widget.onDisposed();
     super.dispose();
   }
@@ -242,6 +270,27 @@ class _ToastContentState extends State<_ToastContent> {
                               ),
                             if (widget.trailing.isNotEmpty)
                               TextSpan(text: widget.trailing),
+                            for (var i = 0; i < widget.extraLines.length; i++) ...[
+                              TextSpan(
+                                text: '\n${widget.extraLines[i].leading}',
+                              ),
+                              TextSpan(
+                                text: widget.extraLines[i].name,
+                                recognizer: _extraTaps[i],
+                                mouseCursor: _extraTaps[i] == null
+                                    ? null
+                                    : SystemMouseCursors.click,
+                                style: _extraTaps[i] == null
+                                    ? null
+                                    : TextStyle(
+                                        color: scheme.inversePrimary,
+                                        decoration: TextDecoration.underline,
+                                        decorationColor: scheme.inversePrimary,
+                                      ),
+                              ),
+                              if (widget.extraLines[i].trailing.isNotEmpty)
+                                TextSpan(text: widget.extraLines[i].trailing),
+                            ],
                           ],
                         ),
                       ),

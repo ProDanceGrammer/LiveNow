@@ -389,12 +389,29 @@ void main() {
   });
 
   group('People views', () {
+    test('the old single-key JSON still reads', () {
+      expect(
+        peopleSortFromJson({'field': 'daysToNext', 'asc': false}),
+        [const PeopleSortKey(PeopleSort.daysToNext, ascending: false)],
+      );
+      expect(
+        peopleSortFromJson({'field': 'name', 'asc': true}),
+        [const PeopleSortKey(PeopleSort.name)],
+      );
+      expect(peopleSortFromJson({'field': 'gone'}), kDefaultPeopleSort);
+      expect(peopleSortFromJson(const {}), kDefaultPeopleSort);
+    });
     test('sort and filter round-trip; unknown ids are dropped', () {
       final sort = peopleSortFromJson(
-        peopleSortToJson(PeopleSort.daysToNext, false),
+        peopleSortToJson([
+          const PeopleSortKey(PeopleSort.closeness, ascending: false),
+          const PeopleSortKey(PeopleSort.lastContact),
+        ]),
       );
-      expect(sort.sort, PeopleSort.daysToNext);
-      expect(sort.ascending, isFalse);
+      expect(sort, [
+        const PeopleSortKey(PeopleSort.closeness, ascending: false),
+        const PeopleSortKey(PeopleSort.lastContact),
+      ]);
       final json = peopleFilterToJson(
         const PeopleFilter(
           closenessIds: {'a', 'gone'},
@@ -415,7 +432,7 @@ void main() {
     });
 
     test('junk gives the defaults', () {
-      expect(peopleSortFromJson({'field': 'zzz'}).sort, PeopleSort.name);
+      expect(peopleSortFromJson({'field': 'zzz'}), kDefaultPeopleSort);
       final f = peopleFilterFromJson({'birthdayScheduled': 'x'});
       expect(f.birthdayScheduled, isNull);
       expect(f.closenessIds, isEmpty);

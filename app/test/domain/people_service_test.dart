@@ -276,17 +276,65 @@ void main() {
       final r = await people.scheduleBirthday(p, now);
       expect(r.giftId, isNotNull);
       final b = await action(r.birthdayId);
-      expect(b.name, 'Birthday of Mom');
+      expect(b.name, 'Birthday of +Mom');
       expect(b.isAllDay, isTrue);
       expect(dateTimeFromDb(b.startAt), local(2026, 12, 5));
       final g = await action(r.giftId!);
-      expect(g.name, 'Buy a gift to birthday for Mom');
+      expect(g.name, 'Buy a gift to birthday for +Mom');
       expect(dateTimeFromDb(g.startAt), local(2026, 11, 21));
 
       final again = await people.scheduleBirthday(p, now);
       expect(again.birthdayId, r.birthdayId);
       expect(again.giftId, r.giftId);
       expect((await db.select(db.actionsTable).get()).length, 2);
+    });
+
+    test('the gift is the birthday\'s previous action, once', () async {
+      final p = await people.createPerson(
+        name: 'Mom',
+        birthDay: 5,
+        birthMonth: 12,
+      );
+      final r = await people.scheduleBirthday(p, now);
+      await people.scheduleBirthday(p, now);
+      final edges = await db.select(db.actionDependenciesTable).get();
+      expect(edges, hasLength(1));
+      expect(edges.single.predecessorId, r.giftId);
+      expect(edges.single.successorId, r.birthdayId);
+    });
+
+    test('no gift (day past): no edge', () async {
+      final p = await people.createPerson(
+        name: 'Mom',
+        birthDay: 20,
+        birthMonth: 11,
+      );
+      await people.scheduleBirthday(p, now);
+      expect(await db.select(db.actionDependenciesTable).get(), isEmpty);
+    });
+
+    test('names carry +Name and are Mom\'s interactions', () async {
+      final p = await people.createPerson(
+        name: 'Mom',
+        birthDay: 5,
+        birthMonth: 12,
+      );
+      final r = await people.scheduleBirthday(p, now);
+      final ids = {for (final i in await people.interactionsOf(p)) i.actionId};
+      expect(ids, {r.birthdayId, r.giftId});
+      expect((await action(r.birthdayId)).name, contains('+Mom'));
+    });
+
+    test('a template without + still yields +Name', () async {
+      await people.settings.set(AppSettingKeys.birthdayName, 'Cake for {Name}');
+      final p = await people.createPerson(
+        name: 'Mom',
+        birthDay: 5,
+        birthMonth: 12,
+      );
+      final r = await people.scheduleBirthday(p, now);
+      expect((await action(r.birthdayId)).name, 'Cake for +Mom');
+      expect((await people.rows(now)).single.birthdayScheduled, isTrue);
     });
 
     test('gift day already past: only the birthday', () async {
@@ -349,6 +397,45 @@ void main() {
       final rows = {for (final r in await people.rows(now)) r.id: r};
       expect(rows[q]!.birthdayScheduled, isTrue);
     });
+  });
+
+  group('linkAction', () {
+    test('appends +Name, is idempotent, and undo restores the name', () async {
+      final p = await people.createPerson(name: 'Mom');
+      final a = await actions.createAction(name: 'Call');
+      final undo = await people.linkAction(a, p);
+      expect(undo, isNotNull);
+      expect((await action(a)).name, 'Call +Mom');
+      expect((await people.interactionsOf(p)).map((i) => i.actionId), [a]);
+      expect(await people.linkAction(a, p), isNull);
+      expect((await action(a)).name, 'Call +Mom');
+      await undo!();
+      expect((await action(a)).name, 'Call');
+      expect(await people.interactionsOf(p), isEmpty);
+    });
+  });
+
+  test('rows: days to scheduled = days to the nearest future +Name', () async {
+    await people.createPerson(name: 'Mom');
+    var row = (await people.rows(now)).single;
+    expect(row.daysToScheduled, isNull);
+    await actions.createAction(
+      name: 'Meet +Mom',
+      startAt: local(2026, 11, 28),
+      isAllDay: true,
+    );
+    await actions.createAction(
+      name: 'Later +Mom',
+      startAt: local(2026, 12, 20),
+      isAllDay: true,
+    );
+    await actions.createAction(
+      name: 'Past +Mom',
+      startAt: local(2026, 11, 1),
+      isAllDay: true,
+    );
+    row = (await people.rows(now)).single;
+    expect(row.daysToScheduled, 18);
   });
 
   test('rows: last contact, next contact, overdue, counts', () async {

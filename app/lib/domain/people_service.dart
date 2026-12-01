@@ -8,6 +8,7 @@ import '../core/time_codec.dart';
 import '../data/database.dart';
 import 'action_service.dart';
 import 'app_settings_service.dart';
+import 'dependency_service.dart';
 import 'name_sort.dart';
 import 'people_rules.dart';
 import 'person_mentions.dart';
@@ -156,7 +157,7 @@ class PeopleService {
       for (final f in await db.select(db.peopleFrequenciesTable).get()) f.id: f,
     };
     final byPerson = await _interactionsByPerson();
-    final birthdayName = await settings.get(AppSettingKeys.birthdayName);
+    final birthdayTemplate = await settings.get(AppSettingKeys.birthdayName);
 
     final today = localDayStart(nowUtc);
     final birthdays = <String, DateTime>{};
@@ -181,6 +182,7 @@ class PeopleService {
       final last = lastContact(ints, nowUtc);
       final next = nextContact(ints, nowUtc, spec);
       final b = birthdays[p.id];
+      final planned = nextPlanned(ints, nowUtc);
       Interaction? newest;
       for (final i in ints) {
         final at = i.at;
@@ -199,13 +201,21 @@ class PeopleService {
           nextContact: next,
           daysSince: last == null ? null : daysSince(last, nowUtc),
           daysToNext: next == null ? null : daysToNext(next, nowUtc),
+          daysToScheduled: planned == null ? null : daysToNext(planned, nowUtc),
           nextBirthday: b,
           daysToBirthday: b == null ? null : daysToNext(b, nowUtc),
           hasBirthday: b != null,
           birthdayScheduled:
               b != null &&
               birthdayScheduled(
-                birthdayName: fillNameTemplate(birthdayName, p.name),
+                birthdayName: fillMentionTemplate(birthdayTemplate, p.name),
+                alsoNames: [
+                  fillLegacyTemplate(birthdayTemplate, p.name),
+                  fillLegacyTemplate(
+                    AppSettingKeys.defaults[AppSettingKeys.birthdayName]!,
+                    p.name,
+                  ),
+                ],
                 derivedIds: {derived[p.id]!},
                 actions: window,
                 nowUtc: nowUtc,
@@ -771,7 +781,60 @@ class PeopleService {
           isAllDay: true,
         );
       }
+      if (giftId != null) {
+        await _linkGiftToBirthday(giftId, birthdayId);
+      }
       return BirthdayScheduleResult(birthdayId, giftId);
     });
+  }
+
+  /// gift -> birthday (the gift is the birthday's previous action); skipped
+  /// when the edge exists, a cycle is ignored.
+  Future<void> _linkGiftToBirthday(String giftId, String birthdayId) async {
+    final existing = await db
+        .customSelect(
+          'SELECT 1 FROM action_dependencies '
+          'WHERE predecessor_id = ? AND successor_id = ?',
+          variables: [
+            Variable.withString(giftId),
+            Variable.withString(birthdayId),
+          ],
+          readsFrom: {db.actionDependenciesTable},
+        )
+        .get();
+    if (existing.isNotEmpty) return;
+    try {
+      await DependencyService(
+        db,
+      ).addDependency(predecessorId: giftId, successorId: birthdayId);
+    } on DependencyCycleException {
+      // Keep the two actions without the link.
+    }
+  }
+
+  /// Makes the action [actionId] an interaction of [personId] by appending
+  /// " +Name" to its name (unless it already mentions the person). Returns an
+  /// undo that restores the old name, or null when nothing changed.
+  Future<Future<void> Function()?> linkAction(
+    String actionId,
+    String personId,
+  ) async {
+    final p = await _requirePerson(personId);
+    final row = await db
+        .customSelect(
+          'SELECT name FROM actions WHERE id = ?',
+          variables: [Variable.withString(actionId)],
+          readsFrom: {db.actionsTable},
+        )
+        .getSingleOrNull();
+    if (row == null) return null;
+    final old = row.read<String>('name');
+    if (findMentions(old, [PersonRef(p.id, p.name)]).isNotEmpty) return null;
+    final next = '$old +${p.name}';
+    if (next.runes.length > kMaxNameLength) {
+      throw InvalidNameException('The name would be too long.');
+    }
+    await _setActionName(actionId, next);
+    return () => _setActionName(actionId, old);
   }
 }

@@ -173,6 +173,8 @@ void main() {
       int? toNext,
       bool bd = false,
       bool sched = false,
+      int? toSched,
+      DateTime? last,
     }) => PersonRow(
       id: id,
       name: name,
@@ -183,6 +185,8 @@ void main() {
       daysToNext: toNext,
       hasBirthday: bd,
       birthdayScheduled: sched,
+      daysToScheduled: toSched,
+      lastContact: last,
     );
     final rows = [
       row('1', 'Zed', cl: 'f', clPos: 0, toNext: 5, bd: true),
@@ -197,24 +201,110 @@ void main() {
     });
     test('sort by name ignores emoji; descending flips', () {
       expect(ids(applyPeopleView(rows)), ['2', '3', '4', '1']);
-      expect(ids(applyPeopleView(rows, ascending: false)), ['1', '4', '3', '2']);
+      expect(
+        ids(
+          applyPeopleView(
+            rows,
+            sort: [const PeopleSortKey(PeopleSort.name, ascending: false)],
+          ),
+        ),
+        ['1', '4', '3', '2'],
+      );
     });
     test('sort by days to next puts nulls last in both directions', () {
       expect(
-        ids(applyPeopleView(rows, sort: PeopleSort.daysToNext)),
+        ids(
+          applyPeopleView(
+            rows,
+            sort: [const PeopleSortKey(PeopleSort.daysToNext)],
+          ),
+        ),
         ['2', '4', '1', '3'],
       );
       expect(
         ids(
-          applyPeopleView(rows, sort: PeopleSort.daysToNext, ascending: false),
+          applyPeopleView(
+            rows,
+            sort: [
+              const PeopleSortKey(PeopleSort.daysToNext, ascending: false),
+            ],
+          ),
         ),
         ['1', '4', '2', '3'],
       );
     });
     test('closeness sort by position, ties by name', () {
       expect(
-        ids(applyPeopleView(rows, sort: PeopleSort.closeness)),
+        ids(
+          applyPeopleView(
+            rows,
+            sort: [const PeopleSortKey(PeopleSort.closeness)],
+          ),
+        ),
         ['4', '1', '2', '3'],
+      );
+    });
+    test('two levels: closeness first, then days to next; empty last per key',
+        () {
+      final r = [
+        row('a', 'A', clPos: 1, toNext: 9),
+        row('b', 'B', clPos: 0, toNext: 7),
+        row('c', 'C', clPos: 0, toNext: 3),
+        row('d', 'D', clPos: 0),
+        row('e', 'E', toNext: 1),
+        row('f', 'F', clPos: 1, toNext: 2),
+      ];
+      expect(
+        ids(
+          applyPeopleView(
+            r,
+            sort: [
+              const PeopleSortKey(PeopleSort.closeness),
+              const PeopleSortKey(PeopleSort.daysToNext),
+            ],
+          ),
+        ),
+        ['c', 'b', 'd', 'f', 'a', 'e'],
+      );
+      // Descending first level: still empty closeness last; second level asc.
+      expect(
+        ids(
+          applyPeopleView(
+            r,
+            sort: [
+              const PeopleSortKey(PeopleSort.closeness, ascending: false),
+              const PeopleSortKey(PeopleSort.daysToNext),
+            ],
+          ),
+        ),
+        ['f', 'a', 'c', 'b', 'd', 'e'],
+      );
+    });
+    test('days to scheduled sorts, empty last', () {
+      final r = [
+        row('a', 'A', toSched: 5),
+        row('b', 'B'),
+        row('c', 'C', toSched: 0),
+      ];
+      expect(
+        ids(
+          applyPeopleView(
+            r,
+            sort: [const PeopleSortKey(PeopleSort.daysToScheduled)],
+          ),
+        ),
+        ['c', 'a', 'b'],
+      );
+      expect(
+        ids(
+          applyPeopleView(
+            r,
+            sort: [
+              const PeopleSortKey(PeopleSort.daysToScheduled, ascending: false),
+            ],
+          ),
+        ),
+        ['a', 'c', 'b'],
       );
     });
     test('filters', () {

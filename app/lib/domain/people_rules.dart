@@ -176,23 +176,28 @@ class BirthdayAction {
 
 /// True when the next birthday (within 365 days of [nowUtc]) is scheduled:
 /// an action with one of [derivedIds] exists, or an action named
-/// [birthdayName] starts within the next 365 days.
+/// [birthdayName] (or one of [alsoNames], e.g. the old name without `+`)
+/// starts within the next 365 days.
 bool birthdayScheduled({
   required String birthdayName,
+  Iterable<String> alsoNames = const [],
   required Set<String> derivedIds,
   required Iterable<BirthdayAction> actions,
   required DateTime nowUtc,
 }) {
   final from = localDayStart(nowUtc);
   final to = calendarAddDays(from, 365);
-  final wanted = birthdayName.trim().toLowerCase();
+  final wanted = {
+    birthdayName.trim().toLowerCase(),
+    for (final n in alsoNames) n.trim().toLowerCase(),
+  };
   for (final a in actions) {
     if (derivedIds.contains(a.id)) return true;
     final s = a.startAt;
     if (s != null &&
         !s.isBefore(from) &&
         s.isBefore(to) &&
-        a.name.trim().toLowerCase() == wanted) {
+        wanted.contains(a.name.trim().toLowerCase())) {
       return true;
     }
   }
@@ -214,6 +219,7 @@ class PersonRow {
     this.nextContact,
     this.daysSince,
     this.daysToNext,
+    this.daysToScheduled,
     this.nextBirthday,
     this.daysToBirthday,
     this.hasBirthday = false,
@@ -232,6 +238,9 @@ class PersonRow {
   final DateTime? nextContact;
   final int? daysSince;
   final int? daysToNext;
+
+  /// Whole days to the nearest planned future interaction (0 = today).
+  final int? daysToScheduled;
   final DateTime? nextBirthday;
   final int? daysToBirthday;
   final bool hasBirthday;
@@ -253,8 +262,33 @@ enum PeopleSort {
   frequency,
   lastContact,
   daysToNext,
+  daysToScheduled,
   nextBirthday,
 }
+
+/// One level of the multi-level sort.
+class PeopleSortKey {
+  const PeopleSortKey(this.field, {this.ascending = true});
+
+  final PeopleSort field;
+  final bool ascending;
+
+  PeopleSortKey toggled() => PeopleSortKey(field, ascending: !ascending);
+
+  @override
+  bool operator ==(Object other) =>
+      other is PeopleSortKey &&
+      other.field == field &&
+      other.ascending == ascending;
+
+  @override
+  int get hashCode => Object.hash(field, ascending);
+}
+
+/// The default sort: name, ascending.
+const List<PeopleSortKey> kDefaultPeopleSort = [
+  PeopleSortKey(PeopleSort.name),
+];
 
 class PeopleFilter {
   const PeopleFilter({
@@ -291,34 +325,37 @@ class PeopleFilter {
   }
 }
 
-/// Filters and sorts [rows]. Rows without a value for the sort field go last
-/// (in either direction); ties by name.
+/// Filters and sorts [rows] by each key of [sort] in turn. Rows without a value
+/// for a key go last (in either direction); the final tie-break is the name.
 List<PersonRow> applyPeopleView(
   Iterable<PersonRow> rows, {
   PeopleFilter filter = const PeopleFilter(),
-  PeopleSort sort = PeopleSort.name,
-  bool ascending = true,
+  List<PeopleSortKey> sort = kDefaultPeopleSort,
 }) {
   final out = rows.where(filter.matches).toList();
-  int? key(PersonRow r) => switch (sort) {
+  int? key(PersonRow r, PeopleSort f) => switch (f) {
     PeopleSort.name => null,
     PeopleSort.closeness => r.closenessPosition,
     PeopleSort.frequency => r.frequencyPosition,
     PeopleSort.lastContact => r.lastContact?.millisecondsSinceEpoch,
     PeopleSort.daysToNext => r.daysToNext,
+    PeopleSort.daysToScheduled => r.daysToScheduled,
     PeopleSort.nextBirthday => r.nextBirthday?.millisecondsSinceEpoch,
   };
   out.sort((a, b) {
-    if (sort == PeopleSort.name) {
-      final c = compareIgnoringEmoji(a.name, b.name);
-      return ascending ? c : -c;
-    }
-    final ka = key(a);
-    final kb = key(b);
-    if (ka == null && kb != null) return 1;
-    if (kb == null && ka != null) return -1;
-    if (ka != null && kb != null && ka != kb) {
-      return ascending ? ka.compareTo(kb) : kb.compareTo(ka);
+    for (final k in sort) {
+      if (k.field == PeopleSort.name) {
+        final c = compareIgnoringEmoji(a.name, b.name);
+        if (c != 0) return k.ascending ? c : -c;
+        continue;
+      }
+      final ka = key(a, k.field);
+      final kb = key(b, k.field);
+      if (ka == null && kb != null) return 1;
+      if (kb == null && ka != null) return -1;
+      if (ka != null && kb != null && ka != kb) {
+        return k.ascending ? ka.compareTo(kb) : kb.compareTo(ka);
+      }
     }
     return compareIgnoringEmoji(a.name, b.name);
   });

@@ -19,12 +19,25 @@ void main() {
     expect(await s.getInt(AppSettingKeys.giftDays), 14);
     expect(
       await s.fill(AppSettingKeys.birthdayName, 'Mom'),
-      'Birthday of Mom',
+      'Birthday of +Mom',
     );
     expect(
       await s.fill(AppSettingKeys.giftName, 'Mom'),
-      'Buy a gift to birthday for Mom',
+      'Buy a gift to birthday for +Mom',
     );
+  });
+
+  test('birthday and gift names always carry +Name, never ++', () async {
+    await s.set(AppSettingKeys.birthdayName, 'Party for {Name}');
+    expect(
+      await s.fill(AppSettingKeys.birthdayName, 'Mom'),
+      'Party for +Mom',
+    );
+    await s.set(AppSettingKeys.giftName, 'Gift +{Name}!');
+    expect(await s.fill(AppSettingKeys.giftName, 'Mom'), 'Gift +Mom!');
+    // Other keys are filled as written.
+    await s.set(AppSettingKeys.meetPrefix, 'x {Name}');
+    expect(await s.fill(AppSettingKeys.meetPrefix, 'Mom'), 'x Mom');
   });
 
   test('set overwrites and watch emits', () async {

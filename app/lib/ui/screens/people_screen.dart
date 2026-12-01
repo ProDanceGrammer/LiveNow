@@ -120,7 +120,7 @@ class _PeopleScreenState extends ConsumerState<PeopleScreen>
 
 // ---- one list --------------------------------------------------------------
 
-const double _kMinWideWidth = 1040;
+const double _kMinWideWidth = 1280;
 
 class _PeopleList extends ConsumerStatefulWidget {
   const _PeopleList({required this.tab});
@@ -175,6 +175,19 @@ class _PeopleListState extends ConsumerState<_PeopleList>
   ) async {
     final actions = ref.read(actionServiceProvider);
     final name = await _nameOf(shownId);
+    // One more line per other created action (the birthday's gift).
+    final extra = <ToastLine>[
+      for (final id in ids)
+        if (id != shownId)
+          ToastLine(
+            leading: '$leading"',
+            name: await _nameOf(id),
+            trailing: '"',
+            onNameTap: () {
+              if (mounted) openActionById(context, ref, id);
+            },
+          ),
+    ];
     showAppToast(
       overlay,
       leading: '$leading"',
@@ -183,6 +196,7 @@ class _PeopleListState extends ConsumerState<_PeopleList>
       onNameTap: () {
         if (mounted) openActionById(context, ref, shownId);
       },
+      extraLines: extra,
       actionLabel: 'Undo',
       onAction: () async {
         for (final id in ids) {
@@ -261,7 +275,6 @@ class _PeopleListState extends ConsumerState<_PeopleList>
         search: _query,
       ),
       sort: view.sort,
-      ascending: view.ascending,
     );
 
     Widget body;
@@ -389,6 +402,7 @@ class PeopleOptionsPanel extends ConsumerWidget {
     PeopleSort.frequency: 'Contact every',
     PeopleSort.lastContact: 'Last contact',
     PeopleSort.daysToNext: 'Days to next',
+    PeopleSort.daysToScheduled: 'Days to scheduled',
     PeopleSort.nextBirthday: 'Birthday',
   };
 
@@ -403,6 +417,7 @@ class PeopleOptionsPanel extends ConsumerWidget {
 
     void setView(PeopleViewState v) => ref.read(provider.notifier).state = v;
     void setFilter(PeopleFilter n) => setView(view.copyWith(filter: n));
+    void setSort(List<PeopleSortKey> n) => setView(view.copyWith(sort: n));
     PeopleFilter filter({
       Set<String>? closenessIds,
       Set<String>? frequencyIds,
@@ -440,29 +455,33 @@ class PeopleOptionsPanel extends ConsumerWidget {
                 SortChipsRow(
                   keyPrefix: 'people-sort',
                   chips: [
-                    SortChipData(
-                      view.sort.name,
-                      _sortLabels[view.sort]!,
-                      ascending: view.ascending,
-                    ),
+                    for (final k in view.sort)
+                      SortChipData(
+                        k.field.name,
+                        _sortLabels[k.field]!,
+                        ascending: k.ascending,
+                      ),
                   ],
-                  // One level: choosing another field replaces it.
                   addOptions: [
-                    for (final s in PeopleSort.values)
-                      if (s != view.sort) (s.name, _sortLabels[s]!, null),
+                    for (final f in PeopleSort.values)
+                      if (!view.sort.any((k) => k.field == f))
+                        (f.name, _sortLabels[f]!, null),
                   ],
-                  onToggle: (_) =>
-                      setView(view.copyWith(ascending: !view.ascending)),
-                  onRemove: (_) => setView(
-                    view.copyWith(sort: PeopleSort.name, ascending: true),
-                  ),
-                  onMove: (_, _) {},
-                  onAdd: (id) => setView(
-                    view.copyWith(
-                      sort: PeopleSort.values.byName(id),
-                      ascending: true,
-                    ),
-                  ),
+                  onToggle: (i) => setSort([
+                    for (var j = 0; j < view.sort.length; j++)
+                      if (j == i) view.sort[j].toggled() else view.sort[j],
+                  ]),
+                  onRemove: (i) => setSort([...view.sort]..removeAt(i)),
+                  onMove: (from, to) {
+                    if (from == to) return;
+                    final list = [...view.sort];
+                    list.insert(to, list.removeAt(from));
+                    setSort(list);
+                  },
+                  onAdd: (id) => setSort([
+                    ...view.sort,
+                    PeopleSortKey(PeopleSort.values.byName(id)),
+                  ]),
                 ),
                 const SizedBox(height: 12),
                 Row(
@@ -602,50 +621,44 @@ String _dayMonth(DateTime utc) {
   return '${twoDigits(w.day)}-${twoDigits(w.month)}';
 }
 
-class _Icons extends StatelessWidget {
-  const _Icons({
-    required this.row,
-    required this.onSchedule,
-    required this.onStart,
-    required this.onEnd,
-    required this.onBirthday,
-  });
-
-  final PersonRow row;
-  final _RowAction onSchedule, onStart, onEnd, onBirthday;
-
-  @override
-  Widget build(BuildContext context) {
-    Widget btn(String key, IconData icon, String tip, _RowAction run) =>
-        IconButton(
+/// The four icon buttons as fixed-size cells, so the columns line up (the
+/// Birthday cell stays empty when the person has no birthday).
+List<Widget> _iconCells(
+  PersonRow row, {
+  required double size,
+  required _RowAction onSchedule,
+  required _RowAction onStart,
+  required _RowAction onEnd,
+  required _RowAction onBirthday,
+}) {
+  Widget cell(String key, IconData icon, String tip, _RowAction run) =>
+      SizedBox(
+        width: size,
+        height: size,
+        child: IconButton(
           key: ValueKey('$key-${row.id}'),
           tooltip: tip,
-          visualDensity: VisualDensity.compact,
+          padding: EdgeInsets.zero,
+          constraints: BoxConstraints.tightFor(width: size, height: size),
           iconSize: 20,
           icon: Icon(icon),
           onPressed: () => run(row),
-        );
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        btn(
-          'person-schedule',
-          Icons.event_available_outlined,
-          'Schedule interaction',
-          onSchedule,
         ),
-        btn('person-start', Icons.play_arrow_outlined, 'Start interaction', onStart),
-        btn('person-end', Icons.check_circle_outline, 'End interaction', onEnd),
-        if (row.hasBirthday)
-          btn(
-            'person-birthday',
-            Icons.cake_outlined,
-            'Schedule birthday',
-            onBirthday,
-          ),
-      ],
-    );
-  }
+      );
+  return [
+    cell(
+      'person-schedule',
+      Icons.event_available_outlined,
+      'Schedule interaction',
+      onSchedule,
+    ),
+    cell('person-start', Icons.play_arrow_outlined, 'Start interaction', onStart),
+    cell('person-end', Icons.check_circle_outline, 'End interaction', onEnd),
+    if (row.hasBirthday)
+      cell('person-birthday', Icons.cake_outlined, 'Schedule birthday', onBirthday)
+    else
+      SizedBox(width: size, height: size),
+  ];
 }
 
 class _ClosenessChip extends StatelessWidget {
@@ -725,6 +738,15 @@ Widget _daysToNext(BuildContext context, PersonRow r) {
   );
 }
 
+/// Days to the nearest planned interaction: "today" for 0, "—" for none.
+Widget _daysToScheduled(PersonRow r) {
+  final d = r.daysToScheduled;
+  return Text(
+    d == null ? '—' : (d == 0 ? 'today' : '$d'),
+    key: ValueKey('person-days-to-scheduled-${r.id}'),
+  );
+}
+
 Widget _interactionsCell(PersonRow r) => Text(
   r.interactionCount == 0
       ? '0'
@@ -733,30 +755,29 @@ Widget _interactionsCell(PersonRow r) => Text(
   overflow: TextOverflow.ellipsis,
 );
 
-Widget _nameButton(BuildContext context, WidgetRef ref, PersonRow r) =>
-    InkWell(
-      key: ValueKey('person-name-${r.id}'),
-      onTap: () => openPersonById(context, ref, r.id),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 6),
-        child: Text(
-          r.name,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: Theme.of(context).textTheme.titleSmall,
-        ),
-      ),
-    );
+Widget _nameText(BuildContext context, PersonRow r) => Text(
+  r.name,
+  key: ValueKey('person-name-${r.id}'),
+  maxLines: 1,
+  overflow: TextOverflow.ellipsis,
+  style: Theme.of(context).textTheme.titleSmall,
+);
 
-const _wideWidths = [110.0, 90.0, 100.0, 70.0, 80.0, 170.0, 190.0];
+const double _kIconCell = 32;
+const double _kNameWidth = 180;
+const double _kLeadWidth = 36; // icon 28 + gap 8
+
+/// Widths of Closeness, Contact every, Last contact, Days since, Days to
+/// next, Days to scheduled, Birthday; Interactions takes the rest.
+const _wideWidths = [100.0, 80.0, 96.0, 64.0, 64.0, 80.0, 180.0];
 const _wideLabels = [
   'Closeness',
   'Contact every',
   'Last contact',
   'Days since',
   'Days to next',
+  'Days to scheduled',
   'Birthday',
-  'Interactions',
 ];
 
 class _HeaderRow extends StatelessWidget {
@@ -769,18 +790,49 @@ class _HeaderRow extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
       child: Row(
         key: const ValueKey('people-header'),
+        crossAxisAlignment: CrossAxisAlignment.end,
         children: [
-          Expanded(child: Text('Name', style: style)),
+          const SizedBox(width: _kLeadWidth),
+          SizedBox(width: _kNameWidth, child: Text('Name', style: style)),
+          const SizedBox(width: _kIconCell * 4),
           for (var i = 0; i < _wideWidths.length; i++)
             SizedBox(
               width: _wideWidths[i],
-              child: Text(_wideLabels[i], style: style),
+              child: Text(_wideLabels[i], style: style, maxLines: 2),
             ),
+          Expanded(child: Text('Interactions', style: style)),
         ],
       ),
     );
   }
 }
+
+/// The glass card of a row; the whole card is one InkWell (hover + tap open
+/// the person). The icon buttons inside keep their own taps.
+Widget _rowCard(
+  BuildContext context,
+  WidgetRef ref,
+  PersonRow row, {
+  required double vPad,
+  required EdgeInsets padding,
+  required Widget child,
+}) => Padding(
+  padding: EdgeInsets.symmetric(horizontal: 12, vertical: vPad),
+  child: GlassSurface(
+    radius: 14,
+    shadow: false,
+    blurWindow: false,
+    child: Material(
+      type: MaterialType.transparency,
+      child: InkWell(
+        key: ValueKey('person-row-${row.id}'),
+        borderRadius: BorderRadius.circular(14),
+        onTap: () => openPersonById(context, ref, row.id),
+        child: Padding(padding: padding, child: child),
+      ),
+    ),
+  ),
+);
 
 class _WideRow extends ConsumerWidget {
   const _WideRow({
@@ -806,51 +858,47 @@ class _WideRow extends ConsumerWidget {
       width: _wideWidths[i],
       child: Align(alignment: Alignment.centerLeft, child: child),
     );
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
-      child: GlassSurface(
-        radius: 14,
-        shadow: false,
-        blurWindow: false,
-        child: Padding(
-          key: ValueKey('person-row-${row.id}'),
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-          child: Row(
-            children: [
-              PersonIcon(name: row.name, icon: person?.icon, size: 28),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Row(
-                  children: [
-                    Flexible(child: _nameButton(context, ref, row)),
-                    const SizedBox(width: 4),
-                    _Icons(
-                      row: row,
-                      onSchedule: onSchedule,
-                      onStart: onStart,
-                      onEnd: onEnd,
-                      onBirthday: onBirthday,
-                    ),
-                  ],
-                ),
-              ),
-              cell(0, _ClosenessChip(closeness)),
-              cell(
-                1,
-                Text(
-                  frequency == null
-                      ? '—'
-                      : frequencyLabel(frequency!.n, frequency!.unit),
-                ),
-              ),
-              cell(2, Text(_day(row.lastContact))),
-              cell(3, Text(row.daysSince == null ? '—' : '${row.daysSince}')),
-              cell(4, _daysToNext(context, row)),
-              cell(5, _birthdayCell(context, row, person, wide: true)),
-              cell(6, _interactionsCell(row)),
-            ],
+    return _rowCard(
+      context,
+      ref,
+      row,
+      vPad: 2,
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      child: Row(
+        children: [
+          PersonIcon(name: row.name, icon: person?.icon, size: 28),
+          const SizedBox(width: 8),
+          SizedBox(
+            width: _kNameWidth,
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: _nameText(context, row),
+            ),
           ),
-        ),
+          ..._iconCells(
+            row,
+            size: _kIconCell,
+            onSchedule: onSchedule,
+            onStart: onStart,
+            onEnd: onEnd,
+            onBirthday: onBirthday,
+          ),
+          cell(0, _ClosenessChip(closeness)),
+          cell(
+            1,
+            Text(
+              frequency == null
+                  ? '—'
+                  : frequencyLabel(frequency!.n, frequency!.unit),
+            ),
+          ),
+          cell(2, Text(_day(row.lastContact))),
+          cell(3, Text(row.daysSince == null ? '—' : '${row.daysSince}')),
+          cell(4, _daysToNext(context, row)),
+          cell(5, _daysToScheduled(row)),
+          cell(6, _birthdayCell(context, row, person, wide: true)),
+          Expanded(child: _interactionsCell(row)),
+        ],
       ),
     );
   }
@@ -882,61 +930,61 @@ class _PhoneRow extends ConsumerWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SizedBox(width: 104, child: Text(label, style: small)),
+          SizedBox(width: 120, child: Text(label, style: small)),
           Expanded(child: Align(alignment: Alignment.centerLeft, child: value)),
         ],
       ),
     );
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
-      child: GlassSurface(
-        radius: 14,
-        shadow: false,
-        blurWindow: false,
-        child: Padding(
-          key: ValueKey('person-row-${row.id}'),
-          padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+    return _rowCard(
+      context,
+      ref,
+      row,
+      vPad: 3,
+      padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
             children: [
-              Row(
-                children: [
-                  PersonIcon(name: row.name, icon: person?.icon, size: 32),
-                  const SizedBox(width: 10),
-                  Expanded(child: _nameButton(context, ref, row)),
-                  _ClosenessChip(closeness),
-                ],
-              ),
-              _Icons(
-                row: row,
-                onSchedule: onSchedule,
-                onStart: onStart,
-                onEnd: onEnd,
-                onBirthday: onBirthday,
-              ),
-              line(
-                'Contact every',
-                Text(
-                  frequency == null
-                      ? '—'
-                      : frequencyLabel(frequency!.n, frequency!.unit),
-                ),
-              ),
-              line('Last contact', Text(_day(row.lastContact))),
-              line(
-                'Days since',
-                Text(row.daysSince == null ? '—' : '${row.daysSince}'),
-              ),
-              line('Days to next', _daysToNext(context, row)),
-              if (row.hasBirthday)
-                line(
-                  'Birthday',
-                  _birthdayCell(context, row, person, wide: false),
-                ),
-              line('Interactions', _interactionsCell(row)),
+              PersonIcon(name: row.name, icon: person?.icon, size: 32),
+              const SizedBox(width: 10),
+              Expanded(child: _nameText(context, row)),
+              _ClosenessChip(closeness),
             ],
           ),
-        ),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: _iconCells(
+              row,
+              size: 40,
+              onSchedule: onSchedule,
+              onStart: onStart,
+              onEnd: onEnd,
+              onBirthday: onBirthday,
+            ),
+          ),
+          line(
+            'Contact every',
+            Text(
+              frequency == null
+                  ? '—'
+                  : frequencyLabel(frequency!.n, frequency!.unit),
+            ),
+          ),
+          line('Last contact', Text(_day(row.lastContact))),
+          line(
+            'Days since',
+            Text(row.daysSince == null ? '—' : '${row.daysSince}'),
+          ),
+          line('Days to next', _daysToNext(context, row)),
+          line('Days to scheduled', _daysToScheduled(row)),
+          if (row.hasBirthday)
+            line(
+              'Birthday',
+              _birthdayCell(context, row, person, wide: false),
+            ),
+          line('Interactions', _interactionsCell(row)),
+        ],
       ),
     );
   }
