@@ -1,3 +1,4 @@
+import '../widgets/action_name_text.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:timezone/timezone.dart' as tz;
@@ -446,7 +447,7 @@ class _StripCard extends ConsumerWidget {
                 ),
                 const SizedBox(width: 4),
                 Expanded(
-                  child: Text(
+                  child: ActionNameText(
                     item.name,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,

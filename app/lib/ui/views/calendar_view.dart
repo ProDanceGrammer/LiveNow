@@ -1,3 +1,4 @@
+import '../widgets/action_name_text.dart';
 import '../shortcut_keys.dart';
 import 'dart:async';
 import 'dart:io' show Platform;
@@ -1889,7 +1890,7 @@ class _AllDayChip extends ConsumerWidget {
                     ),
                     const SizedBox(width: 2),
                     Expanded(
-                      child: Text(
+                      child: ActionNameText(
                         item.name,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
@@ -4343,11 +4344,22 @@ class _EventBlockState extends ConsumerState<_EventBlock> {
         scaler,
       );
       if (fit.fits) {
-        label = Text.rich(
-          TextSpan(style: name, children: children),
-          maxLines: 3,
-          overflow: TextOverflow.ellipsis,
-        );
+        // The same text as measured above; a `+Person` range only gains a
+        // link style and recognizer. A name without '+' keeps the plain
+        // paragraph (no extra widget per block: drawing-cost budget).
+        label = item.name.contains('+')
+            ? ActionNameText(
+                item.name,
+                style: name,
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                trailing: [const TextSpan(text: '\n'), children[1]],
+              )
+            : Text.rich(
+                TextSpan(style: name, children: children),
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+              );
         clip = height < padTop + fit.height;
       } else {
         // Title longer than two lines: keep the two-paragraph form so the
@@ -4360,12 +4372,20 @@ class _EventBlockState extends ConsumerState<_EventBlock> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                item.name,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: name,
-              ),
+              if (item.name.contains('+'))
+                ActionNameText(
+                  item.name,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: name,
+                )
+              else
+                Text(
+                  item.name,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: name,
+                ),
               Text(timeRange, style: TextStyle(fontSize: 8, color: fg)),
             ],
           ),
@@ -4373,12 +4393,20 @@ class _EventBlockState extends ConsumerState<_EventBlock> {
         clip = true;
       }
     } else {
-      label = Text(
-        '${item.name} · $timeRange',
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: name,
-      );
+      label = item.name.contains('+')
+          ? ActionNameText(
+              item.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: name,
+              trailing: [TextSpan(text: ' · $timeRange')],
+            )
+          : Text(
+              '${item.name} · $timeRange',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: name,
+            );
       clip = height < 12;
     }
     // A one-line label gives the badge its width as right padding so the name

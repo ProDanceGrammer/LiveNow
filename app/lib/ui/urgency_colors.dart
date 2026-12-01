@@ -25,6 +25,20 @@ const List<(double, int)> _anchors = [
   (600, 0xFFD9263C), // red, "> 500"
 ];
 
+/// The urgency `u` of each scale anchor (cyan ... red), public for pickers.
+final List<double> kUrgencyAnchorValues = [for (final a in _anchors) a.$1];
+
+/// Number of colours a Closeness level can take: the 6 anchors + indigo.
+const int kClosenessColorCount = 7;
+
+/// The colours of Closeness colour [index] (0..6): the six scale anchors, then
+/// the indigo of a running action. Out-of-range indexes are clamped.
+({Color bg, Color fg}) closenessColors(int index, {required bool dark}) {
+  final i = index.clamp(0, kClosenessColorCount - 1);
+  if (i >= _anchors.length) return runningColors(dark: dark);
+  return urgencyColors(kUrgencyAnchorValues[i], dark: dark);
+}
+
 /// The light theme's scale is the saturated anchors blended this far toward
 /// white ("Frosted", chosen by the user): pastel cards that sit on the glass page
 /// like the dark theme's deep ones do.

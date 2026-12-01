@@ -1,3 +1,4 @@
+import 'action_name_text.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -219,7 +220,7 @@ class _LinkedActionTile extends ConsumerWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
+                    ActionNameText(
                       a.name,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,

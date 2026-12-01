@@ -5,6 +5,7 @@ import 'budget_account_view.dart';
 import 'budget_category_view.dart';
 import 'budget_tx_view_rules.dart';
 import 'date_range_filter.dart';
+import 'people_rules.dart';
 import 'template_filters.dart';
 import 'template_sort.dart';
 
@@ -20,6 +21,8 @@ abstract final class ViewScreens {
   static const actionsAll = 'actions.all';
   static const actionsTemplates = 'actions.templates';
   static const growthList = 'growth.list';
+  static const peopleKeep = 'people.keep';
+  static const peopleAll = 'people.all';
 }
 
 /// What a view stores: only the sort, only the filters, or both.
@@ -365,3 +368,39 @@ List<TemplateSortKey> templateSortFromJson(Map<String, Object?> j) =>
       final field = _byName(TemplateSortField.values, f);
       return field == null ? null : TemplateSortKey(field, ascending: asc);
     });
+
+// ---- People -----------------------------------------------------------------
+
+Map<String, Object?> peopleSortToJson(PeopleSort sort, bool ascending) => {
+  'field': sort.name,
+  'asc': ascending,
+};
+
+({PeopleSort sort, bool ascending}) peopleSortFromJson(
+  Map<String, Object?> j,
+) => (
+  sort: _byName(PeopleSort.values, j['field']) ?? PeopleSort.name,
+  ascending: j['asc'] != false,
+);
+
+Map<String, Object?> peopleFilterToJson(PeopleFilter f) => {
+  'closeness': f.closenessIds.toList()..sort(),
+  'frequency': f.frequencyIds.toList()..sort(),
+  'overdue': f.overdueOnly,
+  if (f.birthdayScheduled != null) 'birthdayScheduled': f.birthdayScheduled,
+};
+
+/// Ids that no longer exist are dropped when [knownClosenessIds] /
+/// [knownFrequencyIds] are given.
+PeopleFilter peopleFilterFromJson(
+  Map<String, Object?> j, {
+  Set<String>? knownClosenessIds,
+  Set<String>? knownFrequencyIds,
+}) => PeopleFilter(
+  closenessIds: _ids(j['closeness'], knownClosenessIds),
+  frequencyIds: _ids(j['frequency'], knownFrequencyIds),
+  overdueOnly: j['overdue'] == true,
+  birthdayScheduled: j['birthdayScheduled'] is bool
+      ? j['birthdayScheduled'] as bool
+      : null,
+);

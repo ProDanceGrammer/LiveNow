@@ -364,7 +364,7 @@ void main() {
     final again = (await tester.runAsync(
       () => PlanService(db, ActionService(db)).preview(
         from: planDateOf(DateTime.now()),
-        to: planDateOf(DateTime.now()).add(const Duration(days: 13)),
+        to: planDateOf(DateTime.now()).add(const Duration(days: 6)),
       ),
     ))!;
     expect(again.toCreate, isEmpty);

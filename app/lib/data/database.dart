@@ -6,6 +6,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../domain/notes_plain_text.dart';
 import 'accounts/profile_paths.dart';
+import 'people_seed.dart';
 import 'sync/sync_schema.dart';
 import 'tables.dart';
 
@@ -41,6 +42,10 @@ part 'database.g.dart';
     ProductAliasesTable,
     AiRulesMemoryTable,
     AiSettingsTable,
+    PeopleClosenessTable,
+    PeopleFrequenciesTable,
+    PeopleTable,
+    AppSettingsTable,
   ],
 )
 class AppDatabase extends _$AppDatabase {
@@ -57,11 +62,14 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.forTesting(super.executor);
 
   @override
-  int get schemaVersion => 20;
+  int get schemaVersion => 21;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
-    onCreate: (m) => m.createAll(),
+    onCreate: (m) async {
+      await m.createAll();
+      await seedPeopleLists(this);
+    },
     onUpgrade: (m, from, to) async {
       if (from < 2) {
         // Continue-with-same-action: sequence numbers + countable activities.
@@ -218,6 +226,16 @@ class AppDatabase extends _$AppDatabase {
           await m.addColumn(actionsTable, actionsTable.notificationsOff);
         }
       }
+      if (from < 21) {
+        // People: closeness levels, "Contact every" choices, people and the
+        // synced settings table, plus the starter lists (only here, so a list
+        // the user deleted later stays deleted).
+        await m.createTable(peopleClosenessTable);
+        await m.createTable(peopleFrequenciesTable);
+        await m.createTable(peopleTable);
+        await m.createTable(appSettingsTable);
+        await seedPeopleLists(this);
+      }
       if (from < 14) {
         // Planning: plan items, their per-day overrides, and the link from a
         // generated action back to its plan. (A database older than v8 got the
@@ -245,6 +263,9 @@ class AppDatabase extends _$AppDatabase {
     // written without them get a version.
     beforeOpen: (details) async {
       await ensureSyncTriggers(this);
+      // The People starter lists are identical on every device: stamp them
+      // alike (not as this device's edits) before the generic reconcile.
+      await backfillSeedVersions(this, kPeopleSeededTables);
       await reconcileSyncVersions(this);
     },
   );

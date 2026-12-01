@@ -315,7 +315,9 @@ class _LosesFirstPushReply implements SyncTransport {
   @override
   Future<ApplyResult> push(List<SyncChange> changes, {required bool last}) async {
     final r = await inner.push(changes, last: last);
-    if (!_lost) {
+    // The reply of the LAST page is the one that applies everything (earlier
+    // pages are only staged; the People starter rows fill the first page).
+    if (last && !_lost) {
       _lost = true;
       throw const SyncUnreachable();
     }

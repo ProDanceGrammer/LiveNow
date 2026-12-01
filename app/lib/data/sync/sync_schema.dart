@@ -47,6 +47,10 @@ const Map<String, String> syncTables = {
   'ai_blobs': 'id',
   'product_aliases': 'id',
   'ai_rules_memory': 'id',
+  'people_closeness': 'id',
+  'people_frequencies': 'id',
+  'people': 'id',
+  'app_settings': 'key',
 };
 
 /// Derived caches: recomputed on every device, so they are neither tracked
@@ -264,6 +268,29 @@ Future<void> backfillSyncVersions(DatabaseConnectionUser db) async {
       hlcExpr: cols.contains('updated_at')
           ? "substr($t.updated_at, 1, 23) || 'Z-0000-seed'"
           : "'$syncEpochHlc'",
+      originExpr: "'seed'",
+    );
+  }
+}
+
+/// Gives the rows of [tables] that have no version yet the SAME seed stamp
+/// (`updated_at` + origin `seed`, like the v11 backfill). For rows that every
+/// device creates identically (People starter lists): the stamps are equal on
+/// all devices, so identical copies are never a conflict, and any real edit
+/// beats them. They still get a `seq`, so a device that is replaced by sync
+/// (wipe + pull) receives them. Idempotent.
+Future<void> backfillSeedVersions(
+  DatabaseConnectionUser db,
+  Iterable<String> tables,
+) async {
+  for (final t in tables) {
+    final pk = syncTables[t]!;
+    if ((await _columns(db, t)).isEmpty) continue;
+    await _insertMissingVersions(
+      db,
+      t,
+      pk,
+      hlcExpr: "substr($t.updated_at, 1, 23) || 'Z-0000-seed'",
       originExpr: "'seed'",
     );
   }

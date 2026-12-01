@@ -34,6 +34,7 @@ import 'actions_section.dart';
 import 'budget_screen.dart';
 import 'forms_screen.dart';
 import 'growth_directions_screen.dart';
+import 'people_screen.dart';
 import 'settings_screen.dart';
 import 'templates_screen.dart';
 
@@ -152,15 +153,17 @@ class _HomeShellState extends ConsumerState<HomeShell>
       icon: Icons.account_balance_wallet_outlined,
       label: 'Budget',
     ),
+    InstantRailItem(icon: Icons.people_alt_outlined, label: 'People'),
   ];
 
   /// Bottom-navigation labels on a phone (the rail's two-line ones are long).
-  static const _phoneLabels = ['Actions', 'Growth Directions', 'Budget'];
+  static const _phoneLabels = ['Actions', 'Growth Directions', 'Budget', 'People'];
 
   static const _titles = [
     null, // Actions: the active sub-view's name
     'Growth directions',
     'Budget',
+    'People',
   ];
 
   /// Index of the first section that is its own Scaffold (with its own FAB).
@@ -174,7 +177,8 @@ class _HomeShellState extends ConsumerState<HomeShell>
       }),
     ),
     1 => const GrowthDirectionsScreen(),
-    _ => const BudgetScreen(),
+    2 => const BudgetScreen(),
+    _ => const PeopleScreen(),
   };
 
   @override
@@ -383,7 +387,7 @@ class _HomeShellState extends ConsumerState<HomeShell>
     );
   }
 
-  /// Landscape phone: the three sections as an icon-only strip on the left,
+  /// Landscape phone: the sections as an icon-only strip on the left,
   /// with sync and the menu at its bottom (the way the desktop rail collapses).
   Widget _buildLandscapeRail(BuildContext context, bool isDark) {
     final scheme = Theme.of(context).colorScheme;

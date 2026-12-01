@@ -1,3 +1,4 @@
+import 'action_name_text.dart';
 import '../shortcut_keys.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show HardwareKeyboard;
@@ -111,7 +112,7 @@ class ActionTile extends ConsumerWidget {
           ),
         ],
       ),
-      title: Text(action.name),
+      title: ActionNameText(action.name),
       subtitle: subtitleParts.isEmpty
           ? null
           : Text.rich(

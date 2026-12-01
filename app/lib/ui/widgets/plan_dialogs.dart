@@ -1796,7 +1796,7 @@ class PlanConfirmDialog extends ConsumerStatefulWidget {
 }
 
 class _PlanConfirmDialogState extends ConsumerState<PlanConfirmDialog> {
-  _Horizon _horizon = _Horizon.twoWeeks;
+  _Horizon _horizon = _Horizon.week;
   DateTime? _custom;
   Set<String>? _selected; // null = all items
   int? _toCreate;

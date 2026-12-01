@@ -4,9 +4,11 @@ import '../domain/all_actions_view_rules.dart';
 import '../domain/budget_account_view.dart';
 import '../domain/budget_category_view.dart';
 import '../domain/budget_tx_view_rules.dart';
+import '../domain/people_rules.dart';
 import '../domain/saved_views.dart';
 import 'budget_category_rows.dart';
 import 'budget_providers.dart';
+import 'people_providers.dart';
 import 'providers.dart';
 import 'saved_views_bar.dart';
 
@@ -121,3 +123,46 @@ SavedViewHooks allActionsViewHooks(WidgetRef ref) => SavedViewHooks(
         const SearchFlags();
   },
 );
+
+/// People views: one sort field and the filters of the tab's [PeopleViewState].
+SavedViewHooks peopleViewHooks(WidgetRef ref, PeopleTab tab) {
+  final provider = peopleViewProvider(tab);
+  return SavedViewHooks(
+    screen: tab == PeopleTab.keep
+        ? ViewScreens.peopleKeep
+        : ViewScreens.peopleAll,
+    readSort: () {
+      final v = ref.read(provider);
+      return peopleSortToJson(v.sort, v.ascending);
+    },
+    applySort: (j) {
+      final r = peopleSortFromJson(j);
+      ref.read(provider.notifier).state = ref
+          .read(provider)
+          .copyWith(sort: r.sort, ascending: r.ascending);
+    },
+    clearSort: () => ref.read(provider.notifier).state = ref
+        .read(provider)
+        .copyWith(sort: PeopleSort.name, ascending: true),
+    readFilter: () => peopleFilterToJson(ref.read(provider).filter),
+    applyFilter: (j) {
+      final f = peopleFilterFromJson(
+        j,
+        knownClosenessIds: {
+          for (final c in ref.read(peopleClosenessProvider).value ?? const [])
+            c.id,
+        },
+        knownFrequencyIds: {
+          for (final c in ref.read(peopleFrequenciesProvider).value ?? const [])
+            c.id,
+        },
+      );
+      ref.read(provider.notifier).state = ref
+          .read(provider)
+          .copyWith(filter: f);
+    },
+    clearFilter: () => ref.read(provider.notifier).state = ref
+        .read(provider)
+        .copyWith(filter: const PeopleFilter()),
+  );
+}

@@ -794,3 +794,88 @@ class AiSettingsTable extends Table {
   @override
   Set<Column> get primaryKey => {key};
 }
+
+// ---- People (schema v21) --------------------------------------------------
+//
+// Contacts you keep in touch with. Interactions are NOT stored: they are the
+// actions whose name mentions `+Name` (`domain/person_mentions.dart`).
+
+/// A closeness level ("Family", "Friend"...); `color_index` 0..6 picks a colour.
+@DataClassName('PersonCloseness')
+class PeopleClosenessTable extends Table {
+  @override
+  String get tableName => 'people_closeness';
+
+  TextColumn get id => text()();
+  TextColumn get name => text()();
+  IntColumn get colorIndex => integer().withDefault(const Constant(0))();
+  IntColumn get position => integer().withDefault(const Constant(0))();
+  TextColumn get createdAt => text()();
+  TextColumn get updatedAt => text()();
+
+  @override
+  Set<Column> get primaryKey => {id};
+}
+
+/// A "Contact every" choice: [n] [unit] (days / weeks / months / years).
+@DataClassName('PersonFrequency')
+class PeopleFrequenciesTable extends Table {
+  @override
+  String get tableName => 'people_frequencies';
+
+  TextColumn get id => text()();
+  IntColumn get n => integer()();
+  TextColumn get unit => text()();
+  IntColumn get position => integer().withDefault(const Constant(0))();
+  TextColumn get createdAt => text()();
+  TextColumn get updatedAt => text()();
+
+  @override
+  Set<Column> get primaryKey => {id};
+}
+
+/// A person. `icon` is an emoji or `png:<base64>`; the birthday is day + month
+/// with an optional year.
+@DataClassName('Person')
+class PeopleTable extends Table {
+  @override
+  String get tableName => 'people';
+
+  TextColumn get id => text()();
+  TextColumn get name => text()();
+  TextColumn get icon => text().nullable()();
+  TextColumn get closenessId => text().nullable().references(
+    PeopleClosenessTable,
+    #id,
+    onDelete: KeyAction.setNull,
+  )();
+  TextColumn get frequencyId => text().nullable().references(
+    PeopleFrequenciesTable,
+    #id,
+    onDelete: KeyAction.setNull,
+  )();
+  IntColumn get birthDay => integer().nullable()();
+  IntColumn get birthMonth => integer().nullable()();
+  IntColumn get birthYear => integer().nullable()();
+  TextColumn get note => text().nullable()();
+  TextColumn get createdAt => text()();
+  TextColumn get updatedAt => text()();
+
+  @override
+  Set<Column> get primaryKey => {id};
+}
+
+/// Synced key/value settings (People names and numbers; see
+/// `domain/app_settings_service.dart`).
+@DataClassName('AppSettingRow')
+class AppSettingsTable extends Table {
+  @override
+  String get tableName => 'app_settings';
+
+  TextColumn get key => text()();
+  TextColumn get value => text()();
+  TextColumn get updatedAt => text()();
+
+  @override
+  Set<Column> get primaryKey => {key};
+}

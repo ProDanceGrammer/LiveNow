@@ -1,3 +1,4 @@
+import 'action_name_text.dart';
 import '../shortcut_keys.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -174,7 +175,9 @@ class ActionCard extends ConsumerWidget {
                                   : fg,
                             ),
                           const SizedBox(width: 8),
-                          Expanded(child: Text(action.name, style: nameStyle)),
+                          Expanded(
+                            child: ActionNameText(action.name, style: nameStyle),
+                          ),
                           if (urgency != null)
                             Padding(
                               padding: const EdgeInsets.only(left: 8),

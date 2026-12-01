@@ -30,6 +30,7 @@ import '../time_format.dart';
 import '../sync_providers.dart';
 import '../undo.dart';
 import 'action_budget_section.dart';
+import 'action_name_text.dart' show NameMentionsLine;
 import 'action_picker_dialog.dart';
 import 'action_tile.dart' show formatUrgency;
 import 'app_toast.dart';
@@ -647,6 +648,7 @@ class _ActionEditorDialogState extends ConsumerState<ActionEditorDialog>
                           onFieldSubmitted: (_) => _save(),
                           validator: nameFieldError,
                         ),
+                        NameMentionsLine(_nameController),
                         if (_id == null)
                           TextButton.icon(
                             key: const ValueKey('editor-use-template'),

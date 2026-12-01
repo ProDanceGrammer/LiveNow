@@ -43,6 +43,10 @@ const List<String> backupTableOrder = [
   'ai_blobs',
   'product_aliases',
   'ai_rules_memory',
+  'people_closeness',
+  'people_frequencies',
+  'people',
+  'app_settings',
 ];
 
 /// A batch of rows of one table. [columns] name the values of every row.

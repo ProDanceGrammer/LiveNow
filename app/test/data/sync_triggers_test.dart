@@ -4,6 +4,7 @@ import 'package:drift/drift.dart' show Variable;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:livenow/data/database.dart';
+import 'package:livenow/data/people_seed.dart';
 import 'package:livenow/data/sync/sync_schema.dart';
 import 'package:livenow/domain/action_service.dart';
 import 'package:livenow/domain/budget_service.dart';
@@ -35,6 +36,13 @@ void main() {
   });
   tearDown(() => db.close());
 
+  // The People starter lists (fixed ids, versioned from the first open) are
+  // not what these tests are about.
+  final seedIds = {
+    for (var i = 0; i < 4; i++) closenessSeedId(i),
+    for (var i = 0; i < 6; i++) frequencySeedId(i),
+  };
+
   Future<Map<String, _Ver>> versions() async {
     final rows = await db
         .customSelect(
@@ -43,7 +51,8 @@ void main() {
         .get();
     return {
       for (final r in rows)
-        '${r.read<String>('tbl')}|${r.read<String>('row_id')}': _Ver(
+        if (!seedIds.contains(r.read<String>('row_id')))
+          '${r.read<String>('tbl')}|${r.read<String>('row_id')}': _Ver(
           r.read<int>('seq'),
           r.read<String>('hlc'),
           r.read<String>('origin'),
@@ -74,11 +83,15 @@ void main() {
 
   group('bootstrap', () {
     test(
-      'a fresh database has the sync tables, a device id and 51 triggers',
+      'a fresh database has the sync tables, a device id and all its triggers',
       () async {
         expect(await deviceId(), matches(RegExp(r'^[0-9a-f]{16}$')));
         expect(await triggerCount(), syncTables.length * 3);
         expect(await versions(), isEmpty);
+        final seeded = await db
+            .customSelect('SELECT COUNT(*) AS n FROM sync_versions')
+            .getSingle();
+        expect(seeded.read<int>('n'), 10, reason: 'People starter lists');
         final applying = await db
             .customSelect('SELECT flag FROM sync_applying')
             .getSingle();
@@ -173,7 +186,7 @@ void main() {
       expect(v.keys, contains('budget_settings|period_months'));
     });
 
-    test('all 27 tables are tracked', () async {
+    test('all 31 tables are tracked', () async {
       final b = BudgetService(db);
       final acc = await b.saveAccount(
         name: 'A',
@@ -247,6 +260,18 @@ void main() {
       );
       await exec(
         "INSERT INTO ai_rules_memory (id, key, created_at, updated_at) VALUES ('ar1', 'card.6141', 't', 't')",
+      );
+      await exec(
+        "INSERT INTO people_closeness (id, name, created_at, updated_at) VALUES ('pcl1', 'Kin', 't', 't')",
+      );
+      await exec(
+        "INSERT INTO people_frequencies (id, n, unit, created_at, updated_at) VALUES ('pf1', 1, 'weeks', 't', 't')",
+      );
+      await exec(
+        "INSERT INTO people (id, name, created_at, updated_at) VALUES ('pe1', 'Mom', 't', 't')",
+      );
+      await exec(
+        "INSERT INTO app_settings (key, value, updated_at) VALUES ('people.gift_days', '7', 't')",
       );
       final tables = {
         for (final k in (await versions()).keys) k.split('|').first,
@@ -438,11 +463,11 @@ void main() {
       'ensureSyncTriggers is idempotent and restores a missing trigger',
       () async {
         await ensureSyncTriggers(db);
-        expect(await triggerCount(), 81);
+        expect(await triggerCount(), 93);
         await exec('DROP TRIGGER sync_actions_upd');
-        expect(await triggerCount(), 80);
+        expect(await triggerCount(), 92);
         await ensureSyncTriggers(db);
-        expect(await triggerCount(), 81);
+        expect(await triggerCount(), 93);
         final id = await actions.createAction(name: 'x');
         final before = (await versions())['actions|$id']!.seq;
         await exec('UPDATE actions SET name = ? WHERE id = ?', ['y', id]);
@@ -560,7 +585,7 @@ void main() {
               "WHERE type='trigger' AND name LIKE 'sync_%'",
             )
             .getSingle();
-        expect(triggers.read<int>('n'), 81);
+        expect(triggers.read<int>('n'), 93);
         final device = await second
             .customSelect(
               "SELECT value FROM sync_state WHERE key = 'device_id'",

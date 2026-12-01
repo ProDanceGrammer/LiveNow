@@ -60,7 +60,8 @@ void main() {
 
       // B pulls everything: nothing of A's staged rows.
       final page = await hub.host.pull('peer-b', 0, 500);
-      expect(page.changes, isEmpty);
+      // (The hub's own People starter rows are not A's.)
+      expect(page.changes.where((c) => c.table == 'actions'), isEmpty);
     });
 
     test("B cannot clear or overwrite A's staged rows by staging the same row", () async {

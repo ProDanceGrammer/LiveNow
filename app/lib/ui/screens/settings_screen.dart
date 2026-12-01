@@ -23,6 +23,7 @@ import '../theme_mode.dart';
 import '../theme/glass_theme.dart';
 import '../widgets/glass.dart' show GlassPage;
 import '../widgets/param_icons.dart';
+import '../widgets/people_lists_dialogs.dart' show PeopleSettingsPanel;
 import '../widgets/section_block.dart';
 import '../widgets/time_zone_settings.dart';
 import '../sync_providers.dart' show hubConnectedProvider;
@@ -133,6 +134,8 @@ class SettingsScreen extends ConsumerWidget {
                       setDevicePrefBool(ref, kShowDoneAllDayKey, v),
                 ),
               ),
+              title('People'),
+              const _Panel(child: PeopleSettingsPanel()),
               if (defaultTargetPlatform == TargetPlatform.windows ||
                   defaultTargetPlatform == TargetPlatform.macOS ||
                   defaultTargetPlatform == TargetPlatform.linux) ...[

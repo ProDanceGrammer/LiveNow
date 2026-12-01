@@ -4,6 +4,7 @@ import 'package:livenow/data/database.dart';
 import 'package:livenow/domain/all_actions_view_rules.dart';
 import 'package:livenow/domain/budget_tx_view_rules.dart';
 import 'package:livenow/domain/date_range_filter.dart';
+import 'package:livenow/domain/people_rules.dart';
 import 'package:livenow/domain/postpone_rules.dart';
 import 'package:livenow/domain/saved_view_service.dart';
 import 'package:livenow/domain/saved_views.dart';
@@ -384,6 +385,40 @@ void main() {
       });
       expect(junk.active, isFalse);
       expect(junk.allIncluded, isFalse);
+    });
+  });
+
+  group('People views', () {
+    test('sort and filter round-trip; unknown ids are dropped', () {
+      final sort = peopleSortFromJson(
+        peopleSortToJson(PeopleSort.daysToNext, false),
+      );
+      expect(sort.sort, PeopleSort.daysToNext);
+      expect(sort.ascending, isFalse);
+      final json = peopleFilterToJson(
+        const PeopleFilter(
+          closenessIds: {'a', 'gone'},
+          frequencyIds: {'f'},
+          overdueOnly: true,
+          birthdayScheduled: false,
+        ),
+      );
+      final f = peopleFilterFromJson(
+        json,
+        knownClosenessIds: {'a'},
+        knownFrequencyIds: {'f'},
+      );
+      expect(f.closenessIds, {'a'});
+      expect(f.frequencyIds, {'f'});
+      expect(f.overdueOnly, isTrue);
+      expect(f.birthdayScheduled, isFalse);
+    });
+
+    test('junk gives the defaults', () {
+      expect(peopleSortFromJson({'field': 'zzz'}).sort, PeopleSort.name);
+      final f = peopleFilterFromJson({'birthdayScheduled': 'x'});
+      expect(f.birthdayScheduled, isNull);
+      expect(f.closenessIds, isEmpty);
     });
   });
 }
