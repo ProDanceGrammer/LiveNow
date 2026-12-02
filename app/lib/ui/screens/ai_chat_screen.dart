@@ -15,6 +15,7 @@ import '../ai_ui_providers.dart';
 import '../shortcut_keys.dart';
 import '../widgets/ai_draft_card.dart';
 import '../widgets/ai_message_widgets.dart';
+import '../widgets/ai_progress_bar.dart';
 import '../widgets/ai_question_card.dart';
 import '../widgets/ai_result_card.dart';
 import '../widgets/app_toast.dart';
@@ -310,6 +311,7 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen> {
                     ),
                   ),
                 Expanded(child: _messages()),
+                AiProgressBar(threadId: widget.threadId),
                 _inputArea(context),
               ],
             ),
@@ -380,6 +382,9 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen> {
         final lastResult = lastOf(AiMessageKind.result);
         final hasOlderButton = !_noMoreOlder;
         final count = items.length + (hasOlderButton ? 1 : 0);
+        final indexById = {
+          for (var i = 0; i < items.length; i++) 'ai-msg-${items[i].id}': i,
+        };
         return Align(
           alignment: Alignment.topCenter,
           child: ConstrainedBox(
@@ -389,6 +394,15 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen> {
               controller: _scroll,
               reverse: true,
               itemCount: count,
+              // A new message must not move the State of the cards above it
+              // (their edits, scroll positions): items are found by key.
+              findChildIndexCallback: (key) {
+                if (key is! ValueKey<String>) return null;
+                final id = key.value;
+                if (!id.startsWith('ai-msg-')) return null;
+                final i = indexById[id];
+                return i == null ? null : items.length - 1 - i;
+              },
               itemBuilder: (_, r) {
                 // reverse: index 0 is the newest.
                 final i = items.length - 1 - r;

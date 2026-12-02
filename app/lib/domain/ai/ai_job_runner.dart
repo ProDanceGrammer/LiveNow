@@ -294,7 +294,17 @@ class AiJobRunner {
     if (await _job(job.id) == null) return false;
     final from = began ?? _clock();
     if (!restarted) {
-      _progress = JobProgress(timings: await _loadTimings(), clock: _clock);
+      _totals = JobTotals.decode(await settings.get(AiSettingKey.jobTotals));
+      _progress = JobProgress(
+        timings: await _loadTimings(),
+        clock: _clock,
+        totals: _totals,
+        totalKey: JobTotals.keyFor(
+          job.kind,
+          JobPayload.decode(job.payloadJson).blobIds.length,
+          resume: resume,
+        ),
+      );
     }
     var ok = false;
     try {
@@ -327,6 +337,7 @@ class AiJobRunner {
 
   /// The steps of the current processing run (the status line's %).
   JobProgress? _progress;
+  JobTotals? _totals;
 
   Future<StepTimings> _loadTimings() async =>
       StepTimings.decode(await settings.get(AiSettingKey.stepTimings));
@@ -341,6 +352,8 @@ class AiJobRunner {
     }
     p.finish();
     await settings.set(AiSettingKey.stepTimings, p.timings.encode());
+    final totals = _totals;
+    if (totals != null) await settings.set(AiSettingKey.jobTotals, totals.encode());
   }
 
   /// Starts the next step of the run: the status line shows it with the % and
@@ -390,6 +403,7 @@ class AiJobRunner {
   static String _stageOf(String key) => switch (key) {
     JobSteps.ocr || JobSteps.lines || JobSteps.statementRead => AiStage.reading,
     JobSteps.checks => AiStage.checking,
+    JobSteps.saving => AiStage.saving,
     JobSteps.startOcr || JobSteps.startModel => AiStage.queued,
     _ => AiStage.matching,
   };
@@ -401,8 +415,11 @@ class AiJobRunner {
       JobStep(JobSteps.translate, units: guess),
       JobStep(JobSteps.categories, units: guess),
       JobStep(JobSteps.checks),
+      JobStep(JobSteps.saving),
     ];
-    if (resume) return const [JobStep(JobSteps.apply), JobStep(JobSteps.checks)];
+    if (resume) {
+      return const [JobStep(JobSteps.apply), JobStep(JobSteps.checks), JobStep(JobSteps.saving)];
+    }
     return switch (job.kind) {
       AiJobKind.photos => [
         for (var i = 0; i < JobPayload.decode(job.payloadJson).blobIds.length; i++)
@@ -418,12 +435,14 @@ class AiJobRunner {
         JobStep(JobSteps.statementRead),
         JobStep(JobSteps.statementRules, units: 100),
         JobStep(JobSteps.checks),
+        JobStep(JobSteps.saving),
       ],
       _ => const [
         JobStep(JobSteps.message),
         JobStep(JobSteps.translate, units: 2),
         JobStep(JobSteps.categories, units: 2),
         JobStep(JobSteps.checks),
+        JobStep(JobSteps.saving),
       ],
     };
   }
@@ -469,7 +488,7 @@ class AiJobRunner {
     final isOcr = ocrUrl != null && e.message.startsWith('$ocrUrl/');
     final start = startService;
     if (!restarted && start != null) {
-      if (!resume) await _step(job, isOcr ? JobSteps.startOcr : JobSteps.startModel);
+      await _step(job, isOcr ? JobSteps.startOcr : JobSteps.startModel);
       if (await start(ocr: isOcr)) {
         // Back to where this step began, then the same step again.
         await _setJob(
@@ -571,10 +590,18 @@ class AiJobRunner {
         throw const AiJobFailure('Фото чека не знайдено: надішліть його ще раз.');
       }
       await _step(job, JobSteps.ocr, detail: photo != null && release.length > 1 ? 'the receipt' : null);
-      final receipt = await extractor.extract(
-        base64Decode(first.data!),
-        mime: first.mime,
-      );
+      // The extractor's model part (reading the rows) is the `lines` step.
+      final ModelPhaseSource? phases = extractor is ModelPhaseSource ? extractor as ModelPhaseSource : null;
+      phases?.onModelStart = () => _step(job, JobSteps.lines);
+      final ExtractedReceipt receipt;
+      try {
+        receipt = await extractor.extract(
+          base64Decode(first.data!),
+          mime: first.mime,
+        );
+      } finally {
+        phases?.onModelStart = null;
+      }
       source = {'receipt': receipt.toJson()};
       photoSha = first.sha256;
       screenshot = pickScreenshot(
@@ -583,7 +610,9 @@ class AiJobRunner {
         solo: shots != null ? solo : payload.receiptCount == 1,
       );
     }
-    await _step(job, JobSteps.lines);
+    // A photo's `lines` step already ran inside the extractor (when a model read
+    // the rows); a typed bazaar note has no extractor, its builder starts here.
+    if (job.kind == AiJobKind.bazaar) await _step(job, JobSteps.lines);
     // What the user's message said about this receipt ([plan] on the solo path,
     // else the parent's reading stored in this job's payload).
     final said = plan ?? payload;
@@ -1071,7 +1100,7 @@ class AiJobRunner {
       return;
     }
     await _setJob(job.id, state: AiJobState.committing, stage: AiStage.saving);
-    await _status(job, AiStage.saving);
+    await _step(job, JobSteps.saving);
     final payload = JobPayload.decode(job.payloadJson);
     final failure = await db.transaction<String?>(() async {
       // Plans + validation first: an error writes nothing.
@@ -1911,6 +1940,7 @@ class AiJobRunner {
       ].join(', ');
     }
     try {
+      await _step(job, JobSteps.model);
       final reply = await client.runPrompt(
         messageShotsPrompt(
           parts: placed.leftover,
@@ -2138,6 +2168,7 @@ class AiJobRunner {
     }
 
     await _setJob(job.id, state: AiJobState.committing, stage: AiStage.saving);
+    await _step(job, JobSteps.saving);
     await db.transaction(() async {
       final batch = await _batches.startBatch(
         jobId: job.id,
@@ -2312,7 +2343,7 @@ class AiJobRunner {
     // names are accounts (the model is not asked for a message this loose).
     final loose = parseTransferPart(text);
     if (loose != null && loose.amount != null) {
-      final picked = await _pickAccounts(loose, text, accounts, ask: _Ask.never);
+      final picked = await _pickAccounts(loose, text, accounts, ask: _Ask.never, job: job);
       if (picked.from.length == 1 && picked.to.length == 1 && picked.from.first.id != picked.to.first.id) {
         await _writeTransfer(job, picked.from.first, picked.to.first, amount: loose.amount!);
         return;
@@ -2396,7 +2427,7 @@ class AiJobRunner {
 
   Future<void> _transfer(AiJob job, TransferRequest req, String text) async {
     final accounts = await db.select(db.budgetAccountsTable).get();
-    final picked = await _pickAccounts(req, text, accounts, ask: _Ask.always);
+    final picked = await _pickAccounts(req, text, accounts, ask: _Ask.always, job: job);
     String names() => accounts.map((a) => a.name).join(', ');
     if (picked.from.length != 1 || picked.to.length != 1) {
       final which = picked.from.length != 1 ? req.from : req.to;
@@ -2431,7 +2462,7 @@ class AiJobRunner {
     final accounts = await db.select(db.budgetAccountsTable).get();
     // "кава з молоком на винос" has the same shape: the model is asked only when
     // the rules already found one of the two accounts.
-    final picked = await _pickAccounts(req, caption, accounts, ask: _Ask.partial, currencyHint: 'UAH');
+    final picked = await _pickAccounts(req, caption, accounts, ask: _Ask.partial, currencyHint: 'UAH', job: job);
     if (picked.from.length != 1 || picked.to.length != 1 || picked.from.first.id == picked.to.first.id) {
       return false;
     }
@@ -2464,6 +2495,7 @@ class AiJobRunner {
     String text,
     List<BudgetAccount> accounts, {
     required _Ask ask,
+    required AiJob job,
     String? currencyHint,
   }) async {
     List<BudgetAccount> find(String typed, {String? hint}) => resolveAccount(
@@ -2484,6 +2516,7 @@ class AiJobRunner {
     final client = llm;
     if (open && askModel && client != null) {
       try {
+        await _step(job, JobSteps.model);
         final reply = await client.runPrompt(
           accountPickPrompt(
             text: text,
@@ -2522,6 +2555,7 @@ class AiJobRunner {
     final when = at ?? _clock().toUtc();
     final payload = JobPayload.decode(job.payloadJson);
     await _setJob(job.id, state: AiJobState.committing, stage: AiStage.saving);
+    await _step(job, JobSteps.saving);
     await db.transaction(() async {
       final r = await TransferBuilder(db, _budget).create(
         sourceAccountId: src.id,
@@ -2848,7 +2882,7 @@ class AiJobRunner {
   /// Writes the whole summary in ONE transaction / ONE undoable batch.
   Future<void> _stmtCommit(AiJob job, StatementState s, StatementPlan plan) async {
     await _setJob(job.id, state: AiJobState.committing, stage: AiStage.saving);
-    await _status(job, AiStage.saving);
+    await _step(job, JobSteps.saving);
     final payload = JobPayload.decode(job.payloadJson);
     final r = await StatementWriter(db, _budget, _batches, _rules, _aliases).write(
       job: job,
@@ -2898,7 +2932,7 @@ class AiJobRunner {
 
   Future<void> _correct(AiJob me, String text, AiJob target, DraftCard d) async {
     final visible = d.lines;
-    final intent = await _intentOf(text, visible);
+    final intent = await _intentOf(me, text, visible);
     final line = intent.line == null || intent.line! > visible.length
         ? null
         : visible[intent.line! - 1];
@@ -2966,7 +3000,7 @@ class AiJobRunner {
 
   /// Deterministic phrases first, then the model; null model / failure /
   /// nonsense gives `unknown` (a question), never a guess.
-  Future<CorrectionIntent> _intentOf(String text, List<DraftLine> lines) async {
+  Future<CorrectionIntent> _intentOf(AiJob job, String text, List<DraftLine> lines) async {
     final t = foldOf(text);
     if (RegExp(r'^(так|ок|ok|yes|confirm|підтверджую|підтвердити|записуй|записати)\W*$').hasMatch(t)) {
       return const CorrectionIntent(kind: CorrectionKind.confirm);
@@ -2981,6 +3015,7 @@ class AiJobRunner {
     final client = llm;
     if (client == null) return CorrectionIntent.unknown;
     try {
+      await _step(job, JobSteps.model);
       final reply = await client.runPrompt(
         correctionIntentPrompt(
           userText: text,

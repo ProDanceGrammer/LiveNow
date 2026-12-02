@@ -12,6 +12,7 @@ import 'package:livenow/data/database.dart' show BudgetCategory;
 import 'package:livenow/domain/ai/ai_batch_service.dart';
 import 'package:livenow/domain/ai/ai_protocol.dart';
 import 'package:livenow/domain/ai/extracted_receipt.dart';
+import 'package:livenow/domain/ai/job_progress.dart';
 import 'package:livenow/domain/ai/receipt_extractor.dart';
 import 'package:livenow/domain/budget_rules.dart' show BudgetUnit;
 import 'package:livenow/domain/postpone_rules.dart';
@@ -205,6 +206,44 @@ void main() {
       // and once more, fully done: nothing to do, nothing changes
       expect(await env.runner.runNext(), isFalse);
       expect(await env.count('budget_transactions'), 5);
+    });
+
+    test('progress: resume and saving write v2 rows with remaining_ms; totals are learned', () async {
+      await env.init(autoMode: true);
+      await bazaarAction();
+      // A probe table records every status row the hub writes (the row itself
+      // is overwritten in place, only its last state would survive).
+      await env.db.customStatement('CREATE TABLE probe(c TEXT)');
+      for (final ev in ['INSERT', 'UPDATE']) {
+        await env.db.customStatement(
+          "CREATE TRIGGER probe_$ev AFTER $ev ON ai_messages WHEN NEW.kind = 'status' "
+          'BEGIN INSERT INTO probe VALUES (NEW.content_json); END',
+        );
+      }
+      final jobId = await env.sendReceipt(receiptOf(e1Lines()));
+      await env.drain();
+      await env.confirm(jobId);
+      expect((await env.job(jobId)).state, AiJobState.done);
+      final rows = [
+        for (final r in await env.db.customSelect('SELECT c FROM probe').get())
+          jsonDecode(r.read<String>('c')) as Map<String, dynamic>,
+      ];
+      Map<String, dynamic> step(String key) =>
+          rows.lastWhere((r) => r['step'] == key, orElse: () => const {});
+      for (final key in [JobSteps.apply, JobSteps.saving]) {
+        final r = step(key);
+        expect(r['v'], 2, reason: key);
+        expect(r['remaining_ms'], isA<int>(), reason: key);
+        expect(r['remaining_ms'], greaterThan(0), reason: key);
+        expect(r['step_index'], isA<int>(), reason: key);
+        expect(r['step_count'], greaterThanOrEqualTo(r['step_index'] as int), reason: key);
+      }
+      // The first step of the first run already knows the whole plan's time.
+      final first = rows.firstWhere((r) => r['step'] == JobSteps.ocr);
+      expect(first['remaining_ms'], greaterThan(first['estimate_ms'] as int));
+      final totals = JobTotals.decode(await env.settings.get(AiSettingKey.jobTotals));
+      expect(totals.expectedMs(JobTotals.keyFor(AiJobKind.receipt, 0)) ?? totals.expectedMs(JobTotals.keyFor(AiJobKind.receipt, 1)), isNotNull);
+      expect(totals.expectedMs(JobTotals.keyFor(AiJobKind.receipt, 0, resume: true)), isNotNull);
     });
 
     test('crash/resume: a running job restarts without a second extraction', () async {

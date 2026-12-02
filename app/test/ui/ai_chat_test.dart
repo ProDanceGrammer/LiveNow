@@ -459,6 +459,90 @@ void main() {
     expect(find.text('Matching categories · batch 2 of 3 · 20%'), findsOneWidget);
   });
 
+  uiTest('the pinned progress line: running, sending the answer, running again, done', (tester) async {
+    final started = DateTime.now().toUtc().subtract(const Duration(seconds: 10));
+    late String job;
+    late String statusId;
+    Map<String, Object?> v2(DateTime at) => {
+      'v': 2,
+      'stage': AiStage.matching,
+      'step': 'categories',
+      'label': 'Matching categories',
+      'pct_from': 20.0,
+      'pct_to': 60.0,
+      'started': at.toIso8601String(),
+      'estimate_ms': 60000,
+      'remaining_ms': 90000,
+      'step_index': 2,
+      'step_count': 5,
+    };
+    await mount(
+      tester,
+      AiChatScreenForTest.of(() => thread),
+      seed: () async {
+        job = await insertJob(AiJobState.running, AiStage.matching);
+        statusId = await insertMessage(
+          kind: AiMessageKind.status,
+          body: 'Matching categories · 20%',
+          jobId: job,
+          json: v2(started),
+        );
+      },
+    );
+    // Running: the step, its number and the time left of the whole run.
+    expect(find.byKey(const ValueKey('ai-progress-bar')), findsOneWidget);
+    expect(find.text('Matching categories · 2/5'), findsOneWidget);
+    expect(find.textContaining('about 1:'), findsOneWidget);
+
+    // The job waits for the user, who answers: nothing from the hub yet.
+    await tester.runAsync(() async {
+      await (db.update(db.aiJobsTable)..where((t) => t.id.equals(job))).write(
+        AiJobsTableCompanion(
+          state: const Value(AiJobState.needsInput),
+          updatedAt: Value(dateTimeToDb(DateTime.now().subtract(const Duration(minutes: 1)))!),
+        ),
+      );
+    });
+    await settle(tester);
+    expect(find.byKey(const ValueKey('ai-progress-bar')), findsNothing, reason: 'waiting for the user');
+    await tester.runAsync(
+      () => insertMessage(kind: AiMessageKind.text, role: AiRole.user, body: '1', jobId: job),
+    );
+    await settle(tester);
+    expect(find.text('Sending your answer…'), findsOneWidget);
+
+    // The hub picks it up: its row sits far above, the pinned line still moves.
+    // One write per runAsync: a second write in the same call waits behind the
+    // live streams' re-read, which only runs when the test pumps (deadlock).
+    await tester.runAsync(
+      () => (db.update(db.aiMessagesTable)..where((t) => t.id.equals(statusId))).write(
+        AiMessagesTableCompanion(
+          contentJson: Value(jsonEncode(v2(DateTime.now().toUtc()))),
+        ),
+      ),
+    );
+    await settle(tester);
+    await tester.runAsync(
+      () => (db.update(db.aiJobsTable)..where((t) => t.id.equals(job))).write(
+        AiJobsTableCompanion(
+          state: const Value(AiJobState.running),
+          updatedAt: Value(dateTimeToDb(DateTime.now())!),
+        ),
+      ),
+    );
+    await settle(tester);
+    expect(find.text('Sending your answer…'), findsNothing);
+    expect(find.text('Matching categories · 2/5'), findsOneWidget);
+
+    // Done: the line goes away.
+    await tester.runAsync(() async {
+      await (db.update(db.aiJobsTable)..where((t) => t.id.equals(job)))
+          .write(const AiJobsTableCompanion(state: Value(AiJobState.done)));
+    });
+    await settle(tester);
+    expect(find.byKey(const ValueKey('ai-progress-bar')), findsNothing);
+  });
+
   uiTest('waiting-for-hub badge when jobs are queued and sync is offline', (
     tester,
   ) async {
@@ -627,6 +711,73 @@ void main() {
     expect(d.edits.single.unitPrice, 20);
     expect(d.edits.single.quantity, 3);
     expect(d.edits.single.unit, 'piece');
+  });
+
+  /// The hub writes a new message below the draft (e.g. the next question).
+  Future<void> hubInsertsRowBelow(WidgetTester tester) async {
+    await tester.runAsync(
+      () => insertMessage(kind: AiMessageKind.text, body: 'Next question'),
+    );
+    await settle(tester);
+    expect(find.text('Next question'), findsOneWidget);
+  }
+
+  uiTest('edits survive a new message row below the draft; Confirm sends them all', (tester) async {
+    await mount(tester, AiChatScreenForTest.of(() => thread), seed: seedDraft);
+    await tester.tap(find.byKey(const ValueKey('ai-cell-qty-0')));
+    await tester.pump();
+    await tester.pump();
+    await tester.enterText(find.byKey(const ValueKey('ai-cell-qty-0-field')), '4');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('ai-cell-unit-1')));
+    await tester.pump();
+    expect(find.text('Confirm (2 edited)'), findsOneWidget);
+
+    await hubInsertsRowBelow(tester);
+    expect(find.text('Confirm (2 edited)'), findsOneWidget);
+    final d = await sentDecision(tester);
+    expect(d.edits.map((e) => e.index).toSet(), {0, 1});
+    expect(d.edits.firstWhere((e) => e.index == 0).quantity, 4);
+    expect(d.edits.firstWhere((e) => e.index == 1).unit, 'piece');
+  });
+
+  uiTest('a created category plus other edits, then a new row, then Confirm sends all', (tester) async {
+    late String groupId;
+    await mount(
+      tester,
+      AiChatScreenForTest.of(() => thread),
+      seed: () async {
+        final seed = Seed(db);
+        groupId = await seed.group('Food');
+        await seed.leaf('Cheese', price: 10, parentId: groupId);
+        await seedDraft();
+      },
+    );
+    await tester.tap(find.byKey(const ValueKey('ai-cell-cat-0')));
+    await tester.pumpAndSettle();
+    await settle(tester);
+    await tester.enterText(find.byKey(const ValueKey('ai-chooser-search')), 'Prunes');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('ai-chooser-create')));
+    await tester.pumpAndSettle();
+    expect(find.text('Prunes (new)'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('ai-cell-qty-1')));
+    await tester.pump();
+    await tester.pump();
+    await tester.enterText(find.byKey(const ValueKey('ai-cell-qty-1-field')), '2');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
+
+    await hubInsertsRowBelow(tester);
+    expect(find.text('Prunes (new)'), findsOneWidget);
+    final d = await sentDecision(tester);
+    expect(d.edits.map((e) => e.index).toSet(), {0, 1});
+    final first = d.edits.firstWhere((e) => e.index == 0);
+    expect(first.newName, 'Prunes');
+    expect(first.categoryId, groupId);
+    expect(d.edits.firstWhere((e) => e.index == 1).quantity, 2);
   });
 
   uiTest('a new action shows the span Confirm will create; it is not tappable', (tester) async {

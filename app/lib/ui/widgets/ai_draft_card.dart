@@ -80,9 +80,14 @@ class AiDraftCard extends ConsumerStatefulWidget {
 }
 
 class _AiDraftCardState extends ConsumerState<AiDraftCard> {
-  final Map<int, LineEdit> _edits = {};
-  final Map<int, String> _categoryNames = {};
   bool _busy = false;
+
+  AiDraftEditsNotifier get _store =>
+      ref.read(aiDraftEditsProvider(widget.message.id).notifier);
+  Map<int, LineEdit> get _edits =>
+      ref.read(aiDraftEditsProvider(widget.message.id)).edits;
+  Map<int, String> get _categoryNames =>
+      ref.read(aiDraftEditsProvider(widget.message.id)).categoryNames;
 
   String _key(String base) =>
       widget.latest ? base : '$base-${widget.message.id}';
@@ -91,6 +96,7 @@ class _AiDraftCardState extends ConsumerState<AiDraftCard> {
     if (_busy) return;
     final overlay = rootOverlayOf(context);
     final service = ref.read(aiChatServiceProvider);
+    final store = _store;
     setState(() => _busy = true);
     try {
       if (confirm) {
@@ -101,6 +107,7 @@ class _AiDraftCardState extends ConsumerState<AiDraftCard> {
       } else {
         await service.rejectDraft(widget.message.id);
       }
+      store.clear();
     } catch (e) {
       showInfoToast(overlay, '$e');
     } finally {
@@ -129,29 +136,32 @@ class _AiDraftCardState extends ConsumerState<AiDraftCard> {
     );
   }
 
-  void _setQuantity(DraftLine line, double q) => setState(
-    () => _edits[line.index] = _merged(
-      line,
-      quantity: q,
-      unitPrice: _round(line.amount / q, 4),
-    ),
+  void _setQuantity(DraftLine line, double q) => _store.apply(
+    edits: {
+      line.index: _merged(
+        line,
+        quantity: q,
+        unitPrice: _round(line.amount / q, 4),
+      ),
+    },
   );
 
-  void _setPrice(DraftLine line, double p) => setState(
-    () => _edits[line.index] = _merged(
-      line,
-      unitPrice: p,
-      quantity: _round(line.amount / p, 4),
-    ),
+  void _setPrice(DraftLine line, double p) => _store.apply(
+    edits: {
+      line.index: _merged(
+        line,
+        unitPrice: p,
+        quantity: _round(line.amount / p, 4),
+      ),
+    },
   );
 
   void _toggleUnit(DraftLine line) {
     final now = _edits[line.index]?.unit ?? line.unit;
-    setState(
-      () => _edits[line.index] = _merged(
-        line,
-        unit: now == 'piece' ? 'kilogram' : 'piece',
-      ),
+    _store.apply(
+      edits: {
+        line.index: _merged(line, unit: now == 'piece' ? 'kilogram' : 'piece'),
+      },
     );
   }
 
@@ -166,19 +176,20 @@ class _AiDraftCardState extends ConsumerState<AiDraftCard> {
             productKey(l.name) == productKey(line.name))
           l,
     ];
-    setState(() {
-      for (final l in [line, ...twins]) {
-        // A twin keeps a category the user already chose for it.
-        if (l != line && _edits[l.index]?.categoryId != null) continue;
-        _edits[l.index] = _merged(
-          l,
-          category: true,
-          categoryId: r.id,
-          newName: r.newName,
-        );
-        _categoryNames[l.index] = r.newName == null ? r.name : '${r.newName} (new)';
-      }
-    });
+    final edits = <int, LineEdit>{};
+    final names = <int, String>{};
+    for (final l in [line, ...twins]) {
+      // A twin keeps a category the user already chose for it.
+      if (l != line && _edits[l.index]?.categoryId != null) continue;
+      edits[l.index] = _merged(
+        l,
+        category: true,
+        categoryId: r.id,
+        newName: r.newName,
+      );
+      names[l.index] = r.newName == null ? r.name : '${r.newName} (new)';
+    }
+    _store.apply(edits: edits, categoryNames: names);
   }
 
   Future<void> _editLine(DraftLine line) async {
@@ -189,17 +200,21 @@ class _AiDraftCardState extends ConsumerState<AiDraftCard> {
       categoryName: _categoryNames[line.index] ?? line.categoryName,
     );
     if (r == null || !mounted) return;
-    setState(() {
-      _edits[line.index] = _merged(
-        line,
-        category: r.edit.categoryId != null,
-        categoryId: r.edit.categoryId,
-        newName: null,
-        quantity: r.edit.quantity,
-        unitPrice: r.edit.unitPrice,
-      );
-      if (r.categoryName != null) _categoryNames[line.index] = r.categoryName!;
-    });
+    _store.apply(
+      edits: {
+        line.index: _merged(
+          line,
+          category: r.edit.categoryId != null,
+          categoryId: r.edit.categoryId,
+          newName: null,
+          quantity: r.edit.quantity,
+          unitPrice: r.edit.unitPrice,
+        ),
+      },
+      categoryNames: {
+        if (r.categoryName != null) line.index: r.categoryName!,
+      },
+    );
   }
 
   bool _hasTwins(List<DraftLine> lines) {
@@ -222,6 +237,8 @@ class _AiDraftCardState extends ConsumerState<AiDraftCard> {
     }
     final draft = DraftCard.fromJson(aiContent(widget.message));
     final theme = Theme.of(context);
+    final editState = ref.watch(aiDraftEditsProvider(widget.message.id));
+    final edits = editState.edits;
     final decided =
         widget.decision != null || draft.userConfirmed || draft.confirmed;
     final shown = [for (final l in draft.lines) if (!l.skipped) l];
@@ -265,8 +282,8 @@ class _AiDraftCardState extends ConsumerState<AiDraftCard> {
               key: ValueKey(_key('ai-draft-line-${l.index}')),
               keyOf: _key,
               line: l,
-              edit: _edits[l.index],
-              categoryName: _categoryNames[l.index],
+              edit: edits[l.index],
+              categoryName: editState.categoryNames[l.index],
               enabled: !(decided || l.committed),
               onName: () => _editLine(l),
               onCategory: () => _pickCategory(l),
@@ -330,9 +347,9 @@ class _AiDraftCardState extends ConsumerState<AiDraftCard> {
                   key: ValueKey(_key('ai-draft-confirm')),
                   onPressed: _busy ? null : () => _decide(true),
                   child: Text(
-                    _edits.isEmpty
+                    edits.isEmpty
                         ? 'Confirm'
-                        : 'Confirm (${_edits.length} edited)',
+                        : 'Confirm (${edits.length} edited)',
                   ),
                 ),
                 OutlinedButton(

@@ -113,6 +113,30 @@ class SyncEngine {
     );
   }
 
+  /// Repair for rows a former build skipped (an unknown table) while its
+  /// cursor moved past them: pull the peer's whole log again (the host treats
+  /// a pull from 0 as a full one, own rows included; identical rows lose to
+  /// last-writer-wins and change nothing), keeping the current `pushed:`
+  /// position so rows that are in sync raise no conflicts, then offer
+  /// everything this device holds again (the peer skips what it has).
+  Future<SyncReport> resyncEverything(SyncTransport peer) async {
+    final hello = await peer.hello();
+    if (hello.schemaVersion != schemaVersion) {
+      throw SyncVersionMismatch(schemaVersion, hello.schemaVersion);
+    }
+    final peerId = hello.deviceId;
+    await store.setState('pulled:$peerId', '0');
+    final p = await _pull(peer, peerId);
+    await store.setState('pushed:$peerId', '0');
+    final q = await _push(peer, peerId);
+    return SyncReport(
+      pulled: p.changes,
+      pushed: q.changes,
+      conflicts: p.result.conflicts + q.result.conflicts,
+      repairs: p.result.repairs.length + q.result.repairs.length,
+    );
+  }
+
   Future<({int changes, ApplyResult result})> _pull(
     SyncTransport peer,
     String peerId,

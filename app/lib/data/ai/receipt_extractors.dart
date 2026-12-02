@@ -14,7 +14,7 @@ import 'ocr_client.dart';
 import 'receipt_checks.dart';
 
 /// OCR text -> text model with the receipt schema -> arithmetic repair.
-class OcrLlmExtractor implements ReceiptExtractor {
+class OcrLlmExtractor implements ReceiptExtractor, ModelPhaseSource {
   OcrLlmExtractor({
     required this.ocr,
     required this.llm,
@@ -34,6 +34,11 @@ class OcrLlmExtractor implements ReceiptExtractor {
     ExtractedReceipt receipt,
   )?
   onUnbalanced;
+
+  /// Called right before the model reads the rows (not called when the
+  /// program's own reading already adds up).
+  @override
+  Future<void> Function()? onModelStart;
 
   @override
   Future<ExtractedReceipt> extract(Uint8List image, {String? mime}) async =>
@@ -57,6 +62,7 @@ class OcrLlmExtractor implements ReceiptExtractor {
       return (receipt: rebuilt.receipt, ocrText: rebuilt.text);
     }
     final text = rebuilt?.text ?? read.text;
+    await onModelStart?.call();
     final messages = [
       LlmMessage.system(receiptExtractionSystemPrompt),
       LlmMessage.user(receiptExtractionUserPrompt(text)),
@@ -123,11 +129,14 @@ class VlmExtractor implements ReceiptExtractor {
 /// Where both read the same line, a number that also appears in the OCR text
 /// wins; every disagreement is listed in `lowConfidenceFields`. Without a [vlm]
 /// it is just the OCR + text model.
-class HybridExtractor implements ReceiptExtractor {
+class HybridExtractor implements ReceiptExtractor, ModelPhaseSource {
   HybridExtractor({required this.primary, this.vlm});
 
   final OcrLlmExtractor primary;
   final VlmExtractor? vlm;
+
+  @override
+  set onModelStart(Future<void> Function()? callback) => primary.onModelStart = callback;
 
   @override
   Future<ExtractedReceipt> extract(Uint8List image, {String? mime}) async {

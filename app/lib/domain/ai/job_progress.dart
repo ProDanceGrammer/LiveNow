@@ -22,6 +22,8 @@ abstract final class JobSteps {
   static const message = 'message';
   static const statementRead = 'statement_read';
   static const statementRules = 'statement_rules';
+  static const saving = 'saving';
+  static const model = 'model';
 
   static String label(String key) => switch (key) {
     startOcr => "Starting the hub's OCR service",
@@ -37,6 +39,8 @@ abstract final class JobSteps {
     message => 'Reading your message',
     statementRead => 'Reading the statement file',
     statementRules => 'Sorting the statement rows',
+    saving => 'Saving to the budget',
+    model => 'Asking the model',
     _ => key,
   };
 }
@@ -65,6 +69,8 @@ class StepTimings {
     JobSteps.startOcr => (20000, 0),
     JobSteps.startModel => (30000, 0),
     JobSteps.ocr => (0, 8000),
+    JobSteps.lines => (15000, 0),
+    JobSteps.model => (15000, 0),
     JobSteps.translate => (20000, 3000),
     JobSteps.categories => (40000, 6000),
     JobSteps.choice => (25000, 0),
@@ -106,6 +112,46 @@ class StepTimings {
   }
 }
 
+/// How long a whole run takes on THIS hub, per job kind and photo count
+/// (`receipt|1`, `photos|3`, `text|0`, `receipt|resume`): an average of the
+/// real totals (α 0.3). It gives the first estimate, before the plan is known,
+/// and is blended into the later ones. Saved in the hub-local `ai_settings`
+/// (`AiSettingKey.jobTotals`), never synced.
+class JobTotals {
+  JobTotals([Map<String, double>? ms]) : _ms = {...?ms};
+
+  final Map<String, double> _ms;
+
+  static const _alpha = 0.3;
+
+  static String keyFor(String kind, int photos, {bool resume = false}) =>
+      resume ? '$kind|resume' : '$kind|$photos';
+
+  int? expectedMs(String key) => _ms[key]?.round();
+
+  void learn(String key, int actualMs) {
+    if (actualMs <= 0) return;
+    final old = _ms[key];
+    _ms[key] = old == null ? actualMs.toDouble() : old + _alpha * (actualMs - old);
+  }
+
+  String encode() => jsonEncode(_ms);
+
+  factory JobTotals.decode(String? text) {
+    if (text == null || text.trim().isEmpty) return JobTotals();
+    try {
+      final j = jsonDecode(text);
+      if (j is! Map) return JobTotals();
+      return JobTotals({
+        for (final e in j.entries)
+          if (e.value is num && (e.value as num) > 0) '${e.key}': (e.value as num).toDouble(),
+      });
+    } catch (_) {
+      return JobTotals();
+    }
+  }
+}
+
 /// What the status line shows: the step, its share of the bar and when it
 /// began, so a phone can move the bar between two writes.
 class ProgressSnapshot {
@@ -117,6 +163,9 @@ class ProgressSnapshot {
     required this.pctTo,
     required this.started,
     required this.estimateMs,
+    this.remainingMs,
+    this.stepIndex,
+    this.stepCount,
   });
 
   final String key;
@@ -126,6 +175,15 @@ class ProgressSnapshot {
   final double pctTo;
   final DateTime started;
   final int estimateMs;
+
+  /// Expected time from [started] to the end of the run (this step and every
+  /// step still planned); null on rows of older hubs.
+  final int? remainingMs;
+
+  /// This step's number and how many the run has planned so far (null on rows
+  /// of older hubs).
+  final int? stepIndex;
+  final int? stepCount;
 
   /// The text for the chat (also what an older app shows).
   String get text =>
@@ -139,6 +197,9 @@ class ProgressSnapshot {
     'pct_to': double.parse(pctTo.toStringAsFixed(1)),
     'started': started.toUtc().toIso8601String(),
     'estimate_ms': estimateMs,
+    if (remainingMs != null) 'remaining_ms': remainingMs,
+    if (stepIndex != null) 'step_index': stepIndex,
+    if (stepCount != null) 'step_count': stepCount,
   };
 
   static ProgressSnapshot? fromJson(Map<String, dynamic> j) {
@@ -158,15 +219,29 @@ class ProgressSnapshot {
       pctTo: to.toDouble(),
       started: started,
       estimateMs: est.toInt(),
+      remainingMs: j['remaining_ms'] is num ? (j['remaining_ms'] as num).toInt() : null,
+      stepIndex: j['step_index'] is num ? (j['step_index'] as num).toInt() : null,
+      stepCount: j['step_count'] is num ? (j['step_count'] as num).toInt() : null,
     );
   }
 
   /// The bar at [now]: from [pctFrom] towards [pctTo] by the time spent, never
   /// past 95 % of the step (a slow step waits there instead of lying).
-  double percentAt(DateTime now) {
-    final spent = now.difference(started).inMilliseconds;
+  ///
+  /// [since] replaces [started] when the writer's clock is ahead of ours (see
+  /// the chat's progress line).
+  double percentAt(DateTime now, {DateTime? since}) {
+    final spent = now.difference(since ?? started).inMilliseconds;
     final f = estimateMs <= 0 ? 0.95 : (spent / estimateMs).clamp(0.0, 0.95);
     return pctFrom + (pctTo - pctFrom) * f;
+  }
+
+  /// Time left of the whole run at [now], null when the hub did not say.
+  Duration? remainingAt(DateTime now, {DateTime? since}) {
+    final r = remainingMs;
+    if (r == null) return null;
+    final spent = now.difference(since ?? started).inMilliseconds;
+    return Duration(milliseconds: math.max(0, r - math.max(0, spent)));
   }
 }
 
@@ -174,9 +249,23 @@ class ProgressSnapshot {
 /// what is done) is split among the steps still planned by their estimates,
 /// so the bar never goes back when the plan changes.
 class JobProgress {
-  JobProgress({required this.timings, required this._clock});
+  JobProgress({
+    required this.timings,
+    required this._clock,
+    this.totals,
+    this.totalKey,
+  });
 
   final StepTimings timings;
+
+  /// Whole-run averages and this run's key in them (both null: not learned).
+  final JobTotals? totals;
+  final String? totalKey;
+  late final DateTime _runStart = _clock();
+  int _begun = 0;
+
+  /// Share of the job-total estimate in the remaining time.
+  static const _totalWeight = 0.4;
   final DateTime Function() _clock;
 
   final List<JobStep> _planned = [];
@@ -211,6 +300,15 @@ class JobProgress {
     final now = _clock();
     final est = timings.estimateMs(step.key, step.units);
     final rest = est + _planned.fold<int>(0, (a, s) => a + timings.estimateMs(s.key, s.units));
+    final runStart = _runStart; // the run's clock starts with its first step
+    _begun++;
+    var remaining = rest;
+    final key = totalKey;
+    final expected = key == null ? null : totals?.expectedMs(key);
+    if (expected != null) {
+      final byTotal = math.max(est, expected - now.difference(runStart).inMilliseconds);
+      remaining = (rest * (1 - _totalWeight) + byTotal * _totalWeight).round();
+    }
     _current = step;
     _currentStart = now;
     _currentTo = _pct + (100 - _pct) * est / rest;
@@ -222,13 +320,21 @@ class JobProgress {
       pctTo: _currentTo,
       started: now,
       estimateMs: est,
+      remainingMs: remaining,
+      stepIndex: _begun,
+      stepCount: _begun + _planned.length,
     );
   }
 
-  /// The run ended normally: the last step's time is learned too.
+  /// The run ended normally: the last step's time and the run's total are
+  /// learned too.
   void finish() {
     _finishCurrent();
     _planned.clear();
+    final key = totalKey;
+    if (key != null && _begun > 0) {
+      totals?.learn(key, _clock().difference(_runStart).inMilliseconds);
+    }
   }
 
   /// The run ended badly: what was measured so far is not learned.

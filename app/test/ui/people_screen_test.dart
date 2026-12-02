@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:livenow/data/database.dart';
+import 'package:livenow/domain/action_service.dart';
 import 'package:livenow/ui/dialog_stack.dart';
 import 'package:livenow/ui/screens/people_screen.dart';
 
@@ -256,6 +257,46 @@ void main() {
       find.byKey(const ValueKey('people-sort-chip-daysToScheduled')),
       findsOneWidget,
     );
+    await unmount(tester);
+  });
+
+  testWidgets('measured columns: one-line closeness and date, short interactions', (
+    tester,
+  ) async {
+    desktopView(tester);
+    db = newPeopleDb();
+    addTearDown(() => tester.runAsync(db.close));
+    late String zed;
+    const longName = 'Long conversation about everything +Zed';
+    await tester.runAsync(() async {
+      final s = peopleServiceOf(db);
+      final level = await s.createCloseness('Best friend forever');
+      zed = await s.createPerson(name: 'Zed', closenessId: level);
+      final start = DateTime.now().toUtc().subtract(const Duration(days: 3));
+      await ActionService(db).createAction(
+        name: longName,
+        startAt: start,
+        endAt: start.add(const Duration(hours: 1)),
+      );
+    });
+    await mount(tester, db, const PeopleScreen());
+    await tester.tap(find.byKey(const ValueKey('people-tab-all')));
+    await settle(tester);
+
+    final chip = find.text('Best friend forever');
+    expect(chip, findsOneWidget);
+    expect(tester.getSize(chip).height, lessThan(20));
+
+    final date = find.byWidgetPredicate(
+      (w) => w is Text && RegExp(r'^\d\d\D\d\d\D\d{4}$').hasMatch(w.data ?? ''),
+    );
+    expect(date, findsOneWidget);
+    expect(tester.getSize(date).height, lessThan(30)); // two lines = 40
+
+    final inter = tester.widget<Text>(
+      find.byKey(ValueKey('person-interactions-$zed')),
+    );
+    expect(inter.data, '1 · ${longName.substring(0, 20)}…');
     await unmount(tester);
   });
 

@@ -234,6 +234,29 @@ void main() {
     await unmount(tester);
   });
 
+  testWidgets('"Sync everything again" asks first, then syncs and toasts', (
+    tester,
+  ) async {
+    await pumpApp(tester);
+    await open(tester);
+    await connect(tester);
+    await tester.ensureVisible(find.byKey(const ValueKey('sync-resync-all')));
+    await tester.tap(find.byKey(const ValueKey('sync-resync-all')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(
+      find.text(
+        'Fetch and send all data again? Nothing is duplicated; it can take a '
+        'minute.',
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(find.byKey(const ValueKey('sync-confirm')));
+    await real(tester, 1500);
+    expect(find.textContaining('Synced everything again'), findsOneWidget);
+    await unmount(tester);
+  });
+
   testWidgets('disconnecting from the hub makes this window a server again', (
     tester,
   ) async {

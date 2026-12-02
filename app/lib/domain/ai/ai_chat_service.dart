@@ -182,6 +182,52 @@ class AiChatService {
     db.aiJobsTable,
   )..where((t) => t.id.equals(jobId))).watchSingleOrNull();
 
+  /// The jobs of a thread that are being worked on or wait for the user (newest
+  /// first): what the pinned progress line looks at.
+  Stream<List<AiJob>> watchLiveJobs(String threadId) =>
+      (db.select(db.aiJobsTable)
+            ..where(
+              (t) =>
+                  t.threadId.equals(threadId) &
+                  t.state.isIn([...AiJobState.active, ...AiJobState.waiting]),
+            )
+            ..orderBy([
+              (t) => OrderingTerm.desc(t.createdAt),
+              (t) => OrderingTerm.desc(t.id),
+            ])
+            ..limit(20))
+          .watch();
+
+  /// The status line of a job, live (it keeps its place in the chat while the
+  /// hub updates it, so it is read by job, not from the newest messages).
+  Stream<AiMessage?> watchStatusOf(String jobId) =>
+      (db.select(db.aiMessagesTable)
+            ..where(
+              (t) =>
+                  t.jobId.equals(jobId) & t.kind.equals(AiMessageKind.status),
+            )
+            ..orderBy([(t) => OrderingTerm.desc(t.createdAt)])
+            ..limit(1))
+          .watchSingleOrNull();
+
+  /// The newest answer the USER wrote in a thread (a typed or tapped answer, a
+  /// Confirm / Reject) that belongs to a job.
+  Stream<AiMessage?> watchLastAnswer(String threadId) =>
+      (db.select(db.aiMessagesTable)
+            ..where(
+              (t) =>
+                  t.threadId.equals(threadId) &
+                  t.role.equals(AiRole.user) &
+                  t.jobId.isNotNull() &
+                  t.kind.isIn([AiMessageKind.text, AiMessageKind.confirm]),
+            )
+            ..orderBy([
+              (t) => OrderingTerm.desc(t.createdAt),
+              (t) => OrderingTerm.desc(t.id),
+            ])
+            ..limit(1))
+          .watchSingleOrNull();
+
   /// The live status line of a job (written by the hub, one row updated in
   /// place), or null before the hub wrote it.
   Future<AiMessage?> statusMessageOf(String jobId) =>

@@ -15,6 +15,13 @@ abstract interface class ReceiptExtractor {
   Future<ExtractedReceipt> extract(Uint8List image, {String? mime});
 }
 
+/// An extractor that says when its model part (after the OCR) begins, so the
+/// progress line can show "Reading receipt lines" for it. Optional: extractors
+/// without a separate model part simply do not implement it.
+abstract interface class ModelPhaseSource {
+  set onModelStart(Future<void> Function()? callback);
+}
+
 /// The picture held nothing that could be read as a receipt.
 class ReceiptExtractionException implements Exception {
   const ReceiptExtractionException(this.message);

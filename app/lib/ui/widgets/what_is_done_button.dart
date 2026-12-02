@@ -8,6 +8,7 @@ import '../../core/time_codec.dart';
 import '../../data/database.dart';
 import '../../domain/dependency_service.dart';
 import '../../domain/diary_transfer.dart';
+import '../dialog_stack.dart';
 import '../providers.dart';
 import '../undo.dart';
 import '../work_hours.dart';
@@ -106,6 +107,9 @@ class WhatIsDoneControlState extends ConsumerState<WhatIsDoneControl> {
     final location = tz.getLocation(AppSettings.timeZoneName);
     if (notes == null) return;
 
+    // The open editor's typed name (and the rest of its form) first, so the
+    // action's own key below uses the CURRENT name; `self` is read after.
+    await saveOpenEditorBeforeOpening();
     await _saveBlocks();
     final self = await (db.select(
       db.actionsTable,

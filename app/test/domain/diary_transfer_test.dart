@@ -90,6 +90,34 @@ void main() {
           'Cleaned kitchen.');
     });
 
+    test('a renamed chain is one line with the newest name', () {
+      final result = buildDiary([
+        _a('1', '[#1] [KBT:CS-1] Check old thing', 9),
+        _a('2', '[#2] [KBT:CS-1] Check old thing', 10),
+        _a('3', '[#3] [kbt : cs-1] Review new thing', 11),
+      ], const []);
+      expect(result.groups.length, 1);
+      expect(result.groups.single.tag, '[kbt : cs-1]');
+      expect([for (final i in result.groups.single.items) i.text], [
+        'Reviewed new thing.',
+      ]);
+      expect(result.matchedIds, ['1', '2', '3']);
+    });
+
+    test('group key ignores case and spaces; other values are other groups', () {
+      final result = buildDiary([
+        _a('1', '[KBT:CS-12] First', 9),
+        _a('2', '[kbt:cs-12] Second', 10),
+        _a('3', '[KBT : CS-12] Third', 11),
+        _a('4', '[KBT:CS-13] Fourth', 12),
+      ], const []);
+      expect([for (final g in result.groups) g.tag], [
+        '[KBT : CS-12]',
+        '[KBT:CS-13]',
+      ]);
+      expect(result.groups[0].items.length, 3);
+    });
+
     test('a trailing period is not doubled; nothing matched = empty', () {
       final r = buildDiary([_a('x', '[A] Fix bug.', 9)], const []);
       expect(r.groups.single.items.single.text, 'Fixed bug.');

@@ -358,4 +358,7 @@ abstract final class AiSettingKey {
 
   /// How long the job steps take on this hub (JSON of learned factors).
   static const stepTimings = 'step_timings';
+
+  /// How long a whole run takes per job kind and photo count (JSON, learned).
+  static const jobTotals = 'job_totals';
 }

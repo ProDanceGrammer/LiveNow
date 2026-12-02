@@ -467,6 +467,10 @@ class _HubPanelState extends ConsumerState<_HubPanel> {
             ),
           ],
         ),
+        const Align(
+          alignment: Alignment.centerLeft,
+          child: _ResyncAllButton(),
+        ),
         const SizedBox(height: 12),
         Text('Paired phones', style: theme.textTheme.titleSmall),
         ...switch (peers) {
@@ -876,8 +880,50 @@ class _ClientPanelState extends ConsumerState<_ClientPanel> {
             ),
           ],
         ),
+        const Align(
+          alignment: Alignment.centerLeft,
+          child: _ResyncAllButton(),
+        ),
         const _ConflictsRow(),
       ],
+    );
+  }
+}
+
+/// Client role only (phone, or desktop connected to the hub): fetch and send
+/// all data again, a repair for rows an older build skipped.
+class _ResyncAllButton extends ConsumerWidget {
+  const _ResyncAllButton();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final busy = ref.watch(syncClientProvider).phase == SyncPhase.syncing;
+    return TextButton(
+      key: const ValueKey('sync-resync-all'),
+      onPressed: busy
+          ? null
+          : () async {
+              final overlay = rootOverlayOf(context);
+              final notifier = ref.read(syncClientProvider.notifier);
+              final ok = await _confirm(
+                context,
+                title: 'Sync everything again?',
+                text:
+                    'Fetch and send all data again? Nothing is duplicated; it '
+                    'can take a minute.',
+                action: 'Sync',
+              );
+              if (!ok) return;
+              final report = await notifier.resyncEverything();
+              if (report != null) {
+                showInfoToast(
+                  overlay,
+                  'Synced everything again: ${report.pulled} received, '
+                  '${report.pushed} sent',
+                );
+              }
+            },
+      child: const Text('Sync everything again'),
     );
   }
 }

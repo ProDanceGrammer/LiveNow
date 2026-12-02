@@ -101,4 +101,89 @@ void main() {
     expect(back.started, s.started);
     expect(ProgressSnapshot.fromJson(const {'v': 1, 'stage': 'Queued'}), isNull);
   });
+
+  test('remaining time is this step plus every planned step', () {
+    final t = StepTimings();
+    final p = progress(t)
+      ..plan(const [
+        JobStep(JobSteps.categories, units: 8),
+        JobStep(JobSteps.checks),
+        JobStep(JobSteps.saving),
+      ]);
+    final ocrEst = t.estimateMs(JobSteps.ocr, 1);
+    final a = p.begin(const JobStep(JobSteps.ocr));
+    final sum = ocrEst +
+        t.estimateMs(JobSteps.categories, 8) +
+        t.estimateMs(JobSteps.checks, 1) +
+        t.estimateMs(JobSteps.saving, 1);
+    expect(a.remainingMs, sum);
+    expect(a.stepIndex, 1);
+    expect(a.stepCount, 4);
+    final b = p.begin(const JobStep(JobSteps.categories, units: 8));
+    expect(b.remainingMs, sum - ocrEst);
+    expect(b.stepIndex, 2);
+    expect(b.stepCount, 4);
+    final left = b.remainingAt(
+      b.started.add(const Duration(seconds: 10)),
+    );
+    expect(left!.inMilliseconds, b.remainingMs! - 10000);
+    expect(b.remainingAt(b.started.add(const Duration(days: 1))), Duration.zero);
+  });
+
+  test('job totals are learned per kind and photo count and blended in', () {
+    final totals = JobTotals();
+    final k1 = JobTotals.keyFor('photos', 1);
+    final k3 = JobTotals.keyFor('photos', 3);
+    expect(k1, isNot(k3));
+    final t = JobProgress(timings: StepTimings(), clock: () => now, totals: totals, totalKey: k3)
+      ..plan(const [JobStep(JobSteps.checks)]);
+    t.begin(const JobStep(JobSteps.ocr));
+    now = now.add(const Duration(seconds: 100));
+    t.finish();
+    expect(totals.expectedMs(k3), 100000);
+    expect(totals.expectedMs(k1), isNull);
+    // The next run of the same kind starts from what was learned.
+    final timings = StepTimings();
+    final next = JobProgress(timings: timings, clock: () => now, totals: totals, totalKey: k3)
+      ..plan(const [JobStep(JobSteps.checks)]);
+    final snap = next.begin(const JobStep(JobSteps.ocr));
+    final plain = timings.estimateMs(JobSteps.ocr, 1) + timings.estimateMs(JobSteps.checks, 1);
+    expect(snap.remainingMs, greaterThan(plain));
+    expect(snap.remainingMs, lessThan(100000));
+    // Survives encode / decode; a second run moves the average (alpha 0.3).
+    final back = JobTotals.decode(totals.encode());
+    back.learn(k3, 40000);
+    expect(back.expectedMs(k3), 100000 + (0.3 * (40000 - 100000)).round());
+  });
+
+  test('a v2 row of an older hub (no remaining fields) still parses', () {
+    final snap = ProgressSnapshot.fromJson({
+      'v': 2,
+      'stage': 'reading',
+      'step': 'ocr',
+      'label': 'Reading the photo (OCR)',
+      'pct_from': 10,
+      'pct_to': 40,
+      'started': '2026-11-10T12:00:00.000Z',
+      'estimate_ms': 8000,
+    });
+    expect(snap, isNotNull);
+    expect(snap!.remainingMs, isNull);
+    expect(snap.remainingAt(DateTime.utc(2026, 11, 10, 12, 0, 5)), isNull);
+    expect(snap.stepIndex, isNull);
+    // The new fields round-trip.
+    final full = ProgressSnapshot(
+      key: 'ocr',
+      label: 'x',
+      pctFrom: 0,
+      pctTo: 10,
+      started: DateTime.utc(2026, 11, 10),
+      estimateMs: 5,
+      remainingMs: 7,
+      stepIndex: 1,
+      stepCount: 3,
+    );
+    final again = ProgressSnapshot.fromJson(full.toJson())!;
+    expect((again.remainingMs, again.stepIndex, again.stepCount), (7, 1, 3));
+  });
 }

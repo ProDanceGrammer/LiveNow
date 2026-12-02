@@ -80,19 +80,38 @@ bool tagMatchesCode(String tag, String code) {
   return colon > 0 && t.substring(0, colon).trim() == code;
 }
 
+/// A tag in its comparable form: lower-cased, inner whitespace collapsed and
+/// spaces around ':' removed (`KBT : CS-12` == `kbt:cs-12`).
+String normalizeTag(String tag) => tag
+    .toLowerCase()
+    .replaceAll(RegExp(r'\s+'), ' ')
+    .replaceAll(RegExp(r'\s*:\s*'), ':')
+    .trim();
+
+typedef _Entry = ({
+  String groupNorm,
+  String groupTag,
+  String key,
+  DateTime at,
+  String text,
+});
+
 /// Builds the checklist from the actions of the previous working day (already
 /// restricted to finished, timed ones). An action is kept when it has at least
 /// one tag and, if [codes] is not empty, one of its tags matches a code.
-/// Same-name actions (`[#1]`, `[#2]`...) are shown once, at the earliest start.
+/// Runs of a chain (`[#1]`, `[#2]`... with the same normalized tag list) are
+/// one line, written from the NEWEST run's name; names without `[#n]` are
+/// shown once per base name, at the earliest start. Groups are keyed by the
+/// normalized first tag and shown in the newest spelling.
 DiaryResult buildDiary(Iterable<DiaryAction> actions, List<String> codes) {
   final sorted = actions.toList()
     ..sort((a, b) => a.startAt.compareTo(b.startAt));
   final matched = <String>[];
-  final seen = <String>{};
-  final groups = <String, List<({String key, DateTime at, DiaryItem item})>>{};
-  final order = <String>[];
+  // Insertion order = first appearance; a chain run replaces its entry's
+  // content (newer name) but keeps the position.
+  final lines = <String, _Entry?>{};
   for (final a in sorted) {
-    final (_, base) = parseSequencePrefix(a.name);
+    final (seq, base) = parseSequencePrefix(a.name);
     final parts = splitTags(base);
     if (parts.tags.isEmpty) continue;
     if (codes.isNotEmpty &&
@@ -100,37 +119,47 @@ DiaryResult buildDiary(Iterable<DiaryAction> actions, List<String> codes) {
       continue;
     }
     matched.add(a.id);
-    if (!seen.add(base.trim().toLowerCase())) continue;
+    final dedupeKey = seq == null
+        ? 'name|${base.trim().toLowerCase()}'
+        : 'chain|${parts.tags.map(normalizeTag).join('|')}';
+    if (seq == null && lines.containsKey(dedupeKey)) continue;
 
     final groupTag = '[${parts.tags.first}]';
     final subTags = [for (final t in parts.tags.skip(1)) '[$t]'];
     final sentence = parts.rest.isEmpty ? '' : _pastSentence(parts.rest);
     final text = [...subTags, if (sentence.isNotEmpty) sentence].join(' ');
-    if (text.isEmpty) continue;
-    if (!groups.containsKey(groupTag)) order.add(groupTag);
-    groups
-        .putIfAbsent(groupTag, () => [])
-        .add((
-          key: subTags.join(' ').toLowerCase(),
-          at: a.startAt,
-          item: DiaryItem(text),
-        ));
+    lines[dedupeKey] = text.isEmpty
+        ? null
+        : (
+            groupNorm: normalizeTag(parts.tags.first),
+            groupTag: groupTag,
+            key: subTags.join(' ').toLowerCase(),
+            at: a.startAt,
+            text: text,
+          );
+  }
+  final groups = <String, List<_Entry>>{};
+  final shownTag = <String, ({String tag, DateTime at})>{};
+  for (final e in lines.values) {
+    if (e == null) continue;
+    groups.putIfAbsent(e.groupNorm, () => []).add(e);
+    final cur = shownTag[e.groupNorm];
+    if (cur == null || !e.at.isBefore(cur.at)) {
+      shownTag[e.groupNorm] = (tag: e.groupTag, at: e.at);
+    }
   }
   // Inside a group: by the tags after the group tag (name order, numbers
   // compared as numbers), then by the time of the action.
-  int byTagThenTime(
-    ({String key, DateTime at, DiaryItem item}) x,
-    ({String key, DateTime at, DiaryItem item}) y,
-  ) {
+  int byTagThenTime(_Entry x, _Entry y) {
     final c = naturalCompare(x.key, y.key);
     return c != 0 ? c : x.at.compareTo(y.at);
   }
 
   return DiaryResult(
     groups: [
-      for (final g in order)
-        DiaryGroup(g, [
-          for (final e in (groups[g]!..sort(byTagThenTime))) e.item,
+      for (final g in groups.keys)
+        DiaryGroup(shownTag[g]!.tag, [
+          for (final e in (groups[g]!..sort(byTagThenTime))) DiaryItem(e.text),
         ]),
     ],
     matchedIds: matched,

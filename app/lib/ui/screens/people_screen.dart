@@ -120,8 +120,6 @@ class _PeopleScreenState extends ConsumerState<PeopleScreen>
 
 // ---- one list --------------------------------------------------------------
 
-const double _kMinWideWidth = 1280;
-
 class _PeopleList extends ConsumerStatefulWidget {
   const _PeopleList({required this.tab});
 
@@ -252,11 +250,11 @@ class _PeopleListState extends ConsumerState<_PeopleList>
       for (final p in ref.watch(peopleProvider).value ?? const <Person>[])
         p.id: p,
     };
-    final closeness = {
+    final closeness = <String, PersonCloseness>{
       for (final c in ref.watch(peopleClosenessProvider).value ?? const [])
         c.id: c,
     };
-    final frequencies = {
+    final frequencies = <String, PersonFrequency>{
       for (final f in ref.watch(peopleFrequenciesProvider).value ?? const [])
         f.id: f,
     };
@@ -313,16 +311,24 @@ class _PeopleListState extends ConsumerState<_PeopleList>
         ),
       );
     } else {
+      final widths = _measureWidths(
+        context,
+        rows: rows,
+        people: people,
+        closeness: closeness.values,
+        frequencies: frequencies.values,
+      );
       Widget list(double width) => SizedBox(
         width: width,
         child: Column(
           children: [
-            const _HeaderRow(),
+            _HeaderRow(widths: widths),
             Expanded(
               child: ListView.builder(
                 padding: const EdgeInsets.only(bottom: 88),
                 itemCount: rows.length,
                 itemBuilder: (_, i) => _WideRow(
+                  widths: widths,
                   row: rows[i],
                   person: people[rows[i].id],
                   closeness: closeness[rows[i].closenessId],
@@ -338,11 +344,11 @@ class _PeopleListState extends ConsumerState<_PeopleList>
         ),
       );
       body = LayoutBuilder(
-        builder: (context, box) => box.maxWidth >= _kMinWideWidth
+        builder: (context, box) => box.maxWidth >= widths.total
             ? list(box.maxWidth)
             : SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
-                child: list(_kMinWideWidth),
+                child: list(widths.total),
               ),
       );
     }
@@ -689,6 +695,18 @@ class _ClosenessChip extends StatelessWidget {
   }
 }
 
+const double _kBirthdayIconGap = 4;
+const double _kBirthdayIcon = 18;
+
+String? _birthdayText(PersonRow r, Person? person) {
+  final b = r.nextBirthday;
+  if (b == null) return null;
+  final age = ageOn(person?.birthYear, b);
+  final d = r.daysToBirthday ?? 0;
+  return '${_dayMonth(b)} · ${d == 0 ? 'today' : 'in $d d'}'
+      '${age == null ? '' : ' · $age'}';
+}
+
 Widget _birthdayCell(
   BuildContext context,
   PersonRow r,
@@ -697,8 +715,6 @@ Widget _birthdayCell(
 }) {
   final b = r.nextBirthday;
   if (b == null) return const Text('—');
-  final age = ageOn(person?.birthYear, b);
-  final d = r.daysToBirthday ?? 0;
   final scheduled = r.birthdayScheduled;
   final scheme = Theme.of(context).colorScheme;
   return Row(
@@ -706,13 +722,13 @@ Widget _birthdayCell(
     children: [
       Flexible(
         child: Text(
-          '${_dayMonth(b)} · ${d == 0 ? 'today' : 'in $d d'}'
-          '${age == null ? '' : ' · $age'}',
+          _birthdayText(r, person)!,
           maxLines: 1,
-          overflow: TextOverflow.ellipsis,
+          softWrap: false,
+          overflow: wide ? TextOverflow.visible : TextOverflow.ellipsis,
         ),
       ),
-      const SizedBox(width: 4),
+      const SizedBox(width: _kBirthdayIconGap),
       Tooltip(
         message: scheduled ? 'Birthday scheduled' : 'Birthday not scheduled',
         child: Icon(
@@ -720,7 +736,7 @@ Widget _birthdayCell(
           key: ValueKey(
             'person-birthday-${scheduled ? 'scheduled' : 'unscheduled'}-${r.id}',
           ),
-          size: 18,
+          size: _kBirthdayIcon,
           color: scheduled ? Colors.green : scheme.error,
         ),
       ),
@@ -747,12 +763,26 @@ Widget _daysToScheduled(PersonRow r) {
   );
 }
 
+/// [text] cut to [max] characters (code points) plus an ellipsis when longer.
+String truncateChars(String text, int max) {
+  final runes = text.runes.toList();
+  if (runes.length <= max) return text;
+  return '${String.fromCharCodes(runes.take(max))}\u2026';
+}
+
+const int _kInteractionChars = 20;
+
+String _interactionsText(PersonRow r) => r.interactionCount == 0
+    ? '0'
+    : '${r.interactionCount} · '
+          '${truncateChars(r.newestInteraction ?? '', _kInteractionChars)}';
+
 Widget _interactionsCell(PersonRow r) => Text(
-  r.interactionCount == 0
-      ? '0'
-      : '${r.interactionCount} · ${r.newestInteraction ?? ''}',
+  _interactionsText(r),
+  key: ValueKey('person-interactions-${r.id}'),
   maxLines: 1,
-  overflow: TextOverflow.ellipsis,
+  softWrap: false,
+  overflow: TextOverflow.clip,
 );
 
 Widget _nameText(BuildContext context, PersonRow r) => Text(
@@ -767,9 +797,6 @@ const double _kIconCell = 32;
 const double _kNameWidth = 180;
 const double _kLeadWidth = 36; // icon 28 + gap 8
 
-/// Widths of Closeness, Contact every, Last contact, Days since, Days to
-/// next, Days to scheduled, Birthday; Interactions takes the rest.
-const _wideWidths = [100.0, 80.0, 96.0, 64.0, 64.0, 80.0, 180.0];
 const _wideLabels = [
   'Closeness',
   'Contact every',
@@ -780,8 +807,90 @@ const _wideLabels = [
   'Birthday',
 ];
 
+const double _kColGap = 16;
+const double _kChipPadding = 20; // 10 + 10 inside the closeness chip
+const double _kMinBirthdayWidth = 200;
+
+/// Column widths measured from the content (once per list build). The seven
+/// value columns [cols] each include a [_kColGap] gap on their right;
+/// [interactions] is the fixed last column.
+class _Widths {
+  const _Widths(this.cols, this.interactions);
+
+  final List<double> cols;
+  final double interactions;
+
+  /// Card paddings (20 + 20) + icon lead + name + four icon cells + columns.
+  double get total =>
+      40 +
+      _kLeadWidth +
+      _kNameWidth +
+      _kIconCell * 4 +
+      cols.fold<double>(0, (a, b) => a + b) +
+      interactions;
+}
+
+_Widths _measureWidths(
+  BuildContext context, {
+  required Iterable<PersonRow> rows,
+  required Map<String, Person> people,
+  required Iterable<PersonCloseness> closeness,
+  required Iterable<PersonFrequency> frequencies,
+}) {
+  final theme = Theme.of(context);
+  final scaler = MediaQuery.textScalerOf(context);
+  final body = theme.textTheme.bodyMedium ?? const TextStyle(fontSize: 14);
+  final label = theme.textTheme.labelMedium ?? const TextStyle(fontSize: 12);
+  double w(String text, TextStyle style) {
+    final tp = TextPainter(
+      text: TextSpan(text: text, style: style),
+      textDirection: TextDirection.ltr,
+      textScaler: scaler,
+      maxLines: 1,
+    )..layout();
+    final v = tp.width;
+    tp.dispose();
+    return v.ceilToDouble();
+  }
+
+  double widest(Iterable<String> texts, TextStyle style) =>
+      texts.fold<double>(0, (m, t) => math.max(m, w(t, style)));
+
+  // Headers may take two lines, so the longest single word decides.
+  double head(int i) => widest(_wideLabels[i].split(' '), label);
+  final chipStyle = body.copyWith(fontSize: 12.5);
+  final closenessW = math.max(
+    w(_wideLabels[0], label),
+    widest(closeness.map((c) => c.name), chipStyle) + _kChipPadding + 2,
+  );
+  final freqW = math.max(
+    head(1),
+    widest(frequencies.map((f) => frequencyLabel(f.n, f.unit)), body),
+  );
+  final lastW = math.max(head(2), w('00-00-0000', body));
+  final nine = w('9999', body);
+  final bday = math.max(
+    _kMinBirthdayWidth - _kColGap,
+    widest(rows.map((r) => _birthdayText(r, people[r.id]) ?? '\u2014'), body) +
+        _kBirthdayIconGap +
+        _kBirthdayIcon,
+  );
+  final inter = w('99 · ${'w' * (_kInteractionChars + 1)}', body);
+  return _Widths([
+    closenessW + _kColGap,
+    freqW + _kColGap,
+    lastW + _kColGap,
+    math.max(head(3), nine) + _kColGap,
+    math.max(head(4), nine) + _kColGap,
+    math.max(head(5), nine) + _kColGap,
+    bday + _kColGap,
+  ], inter);
+}
+
 class _HeaderRow extends StatelessWidget {
-  const _HeaderRow();
+  const _HeaderRow({required this.widths});
+
+  final _Widths widths;
 
   @override
   Widget build(BuildContext context) {
@@ -795,12 +904,18 @@ class _HeaderRow extends StatelessWidget {
           const SizedBox(width: _kLeadWidth),
           SizedBox(width: _kNameWidth, child: Text('Name', style: style)),
           const SizedBox(width: _kIconCell * 4),
-          for (var i = 0; i < _wideWidths.length; i++)
+          for (var i = 0; i < widths.cols.length; i++)
             SizedBox(
-              width: _wideWidths[i],
-              child: Text(_wideLabels[i], style: style, maxLines: 2),
+              width: widths.cols[i],
+              child: Padding(
+                padding: const EdgeInsets.only(right: _kColGap),
+                child: Text(_wideLabels[i], style: style, maxLines: 2),
+              ),
             ),
-          Expanded(child: Text('Interactions', style: style)),
+          SizedBox(
+            width: widths.interactions,
+            child: Text('Interactions', style: style),
+          ),
         ],
       ),
     );
@@ -836,6 +951,7 @@ Widget _rowCard(
 
 class _WideRow extends ConsumerWidget {
   const _WideRow({
+    required this.widths,
     required this.row,
     required this.person,
     required this.closeness,
@@ -846,6 +962,7 @@ class _WideRow extends ConsumerWidget {
     required this.onBirthday,
   });
 
+  final _Widths widths;
   final PersonRow row;
   final Person? person;
   final PersonCloseness? closeness;
@@ -855,8 +972,11 @@ class _WideRow extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     Widget cell(int i, Widget child) => SizedBox(
-      width: _wideWidths[i],
-      child: Align(alignment: Alignment.centerLeft, child: child),
+      width: widths.cols[i],
+      child: Padding(
+        padding: const EdgeInsets.only(right: _kColGap),
+        child: Align(alignment: Alignment.centerLeft, child: child),
+      ),
     );
     return _rowCard(
       context,
@@ -897,7 +1017,13 @@ class _WideRow extends ConsumerWidget {
           cell(4, _daysToNext(context, row)),
           cell(5, _daysToScheduled(row)),
           cell(6, _birthdayCell(context, row, person, wide: true)),
-          Expanded(child: _interactionsCell(row)),
+          SizedBox(
+            width: widths.interactions,
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: _interactionsCell(row),
+            ),
+          ),
         ],
       ),
     );

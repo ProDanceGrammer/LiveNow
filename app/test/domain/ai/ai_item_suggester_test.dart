@@ -89,7 +89,10 @@ void main() {
     final last = (await env.message(jobId, AiMessageKind.status))!;
     expect(jsonDecode(last.contentJson)['v'], 1);
     final timings = jsonDecode(await env.settings.get(AiSettingKey.stepTimings)) as Map;
-    expect(timings.keys, containsAll(['ocr', 'lines', 'translate', 'categories', 'checks']));
+    // `lines` is timed only while a model reads the rows (the extractor's
+    // `onModelStart`); this fake extractor uses none, so it is not learned.
+    expect(timings.keys, containsAll(['ocr', 'translate', 'categories', 'checks']));
+    expect(timings.keys, isNot(contains('lines')));
   });
 
   test('translated, pre-filled with a suggestion and a new leaf: no questions', () async {

@@ -574,7 +574,17 @@ class SyncClientController extends Notifier<SyncStatus>
     }
   }
 
-  Future<SyncReport?> syncNow() async {
+  Future<SyncReport?> syncNow() =>
+      _runSync((engine, transport) => engine.sync(transport));
+
+  /// Repair button: fetch and send ALL data again (see
+  /// `SyncEngine.resyncEverything`), through the same guarded path as Sync now.
+  Future<SyncReport?> resyncEverything() =>
+      _runSync((engine, transport) => engine.resyncEverything(transport));
+
+  Future<SyncReport?> _runSync(
+    Future<SyncReport> Function(SyncEngine engine, SyncTransport transport) run,
+  ) async {
     if (state.phase == SyncPhase.syncing) return null;
     final peer = await _peer();
     if (peer == null) {
@@ -589,7 +599,7 @@ class SyncClientController extends Notifier<SyncStatus>
     SyncTransport? transport;
     try {
       transport = await ref.read(syncTransportFactoryProvider)(peer);
-      final report = await ref.read(syncEngineProvider).sync(transport);
+      final report = await run(ref.read(syncEngineProvider), transport);
       final now = DateTime.now().toUtc();
       await ref
           .read(syncStoreProvider)
