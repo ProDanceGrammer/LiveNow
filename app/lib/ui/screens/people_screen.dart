@@ -704,7 +704,7 @@ String? _birthdayText(PersonRow r, Person? person) {
   final age = ageOn(person?.birthYear, b);
   final d = r.daysToBirthday ?? 0;
   return '${_dayMonth(b)} · ${d == 0 ? 'today' : 'in $d d'}'
-      '${age == null ? '' : ' · $age'}';
+      '${age == null ? '' : ' · $age y.o.'}';
 }
 
 Widget _birthdayCell(

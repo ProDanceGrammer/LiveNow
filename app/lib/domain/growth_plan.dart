@@ -97,6 +97,9 @@ PlanRange? resolvePlanRange({
 double windowDays(MetricWindow window) => switch (window) {
   MetricWindow.week => 7,
   MetricWindow.month => 30.4375,
+  MetricWindow.threeMonths => 91.3125,
+  MetricWindow.halfYear => 182.625,
+  MetricWindow.nineMonths => 273.9375,
   MetricWindow.year => 365.25,
   MetricWindow.fiveYears => 1826.25,
 };

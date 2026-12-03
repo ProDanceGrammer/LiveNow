@@ -777,7 +777,8 @@ class PeopleSettingsPanel extends ConsumerWidget {
           'settings-people-gift-name',
           AppSettingKeys.giftName,
           'Gift action name',
-          helper: '{Name} is replaced by the person',
+          helper:
+              '{Name} is replaced by the person; the gift is not counted as an interaction',
           validator: template,
         ),
         field(

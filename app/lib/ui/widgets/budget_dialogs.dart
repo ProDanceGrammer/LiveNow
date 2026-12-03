@@ -4,6 +4,7 @@ import 'dart:io' show Platform;
 
 import 'package:drift/drift.dart' show Value;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/number_rules.dart';
@@ -21,6 +22,7 @@ import '../dialog_stack.dart';
 import '../layout.dart';
 import '../open_entity.dart';
 import '../providers.dart';
+import '../shortcut_keys.dart';
 import '../undo.dart' show offerUndo, undoHistoryProvider;
 import 'account_icon.dart';
 import 'action_editor.dart' show ActionEditorDialog;
@@ -389,13 +391,32 @@ class _BudgetAccountDialogState extends ConsumerState<BudgetAccountDialog> {
     }
   }
 
+  /// Set by Ctrl+S on a NEW account: later saves update this row.
+  String? _savedId;
+
+  late final Map<ShortcutActivator, VoidCallback> _keys = {
+    primaryActivator(LogicalKeyboardKey.keyS): _saveStay,
+    primaryActivator(LogicalKeyboardKey.enter): _save,
+    primaryActivator(LogicalKeyboardKey.numpadEnter): _save,
+  };
+
   Future<void> _save() async {
-    if (!_form.currentState!.validate()) return;
     final navigator = Navigator.of(context);
-    await ref
+    if (await _write()) navigator.pop();
+  }
+
+  /// Ctrl+S: the same write, the dialog stays open and a toast confirms.
+  Future<void> _saveStay() async {
+    final overlay = rootOverlayOf(context);
+    if (await _write()) showInfoToast(overlay, 'Saved');
+  }
+
+  Future<bool> _write() async {
+    if (!_form.currentState!.validate()) return false;
+    _savedId = await ref
         .read(budgetServiceProvider)
         .saveAccount(
-          id: widget.existing?.id,
+          id: widget.existing?.id ?? _savedId,
           name: _name.text,
           type: _type.text,
           currency: _currency.text,
@@ -403,7 +424,7 @@ class _BudgetAccountDialogState extends ConsumerState<BudgetAccountDialog> {
           openingBalance: parseBudgetNumber(_opening.text) ?? 0,
           icon: _iconTouched ? Value(_icon) : const Value.absent(),
         );
-    navigator.pop();
+    return true;
   }
 
   @override
@@ -416,7 +437,7 @@ class _BudgetAccountDialogState extends ConsumerState<BudgetAccountDialog> {
       return null;
     }
 
-    return AlertDialog(
+    return CallbackShortcuts(bindings: _keys, child: AlertDialog(
       title: Row(
         children: [
           Expanded(
@@ -563,7 +584,7 @@ class _BudgetAccountDialogState extends ConsumerState<BudgetAccountDialog> {
           child: const Text('Save'),
         ),
       ],
-    );
+    ));
   }
 }
 
@@ -626,8 +647,11 @@ class _BudgetCategoryDialogState extends ConsumerState<BudgetCategoryDialog> {
     super.dispose();
   }
 
+  /// Set by Ctrl+S on a NEW category: later saves update this row.
+  String? _savedId;
+
   CategoryInput _input(String? parentId) => CategoryInput(
-    id: widget.existing?.id,
+    id: widget.existing?.id ?? _savedId,
     name: _name.text,
     isIncome: _isIncome,
     oneTime: _oneTime,
@@ -647,13 +671,30 @@ class _BudgetCategoryDialogState extends ConsumerState<BudgetCategoryDialog> {
     accountUseId: _useAccount,
   );
 
-  Future<void> _save() async {
+  Future<void> _save() => _persist(close: true);
+
+  /// Ctrl+S: the same write, the dialog stays open and a toast confirms.
+  Future<void> _saveStay() => _persist(close: false);
+
+  late final Map<ShortcutActivator, VoidCallback> _keys = {
+    primaryActivator(LogicalKeyboardKey.keyS): _saveStay,
+    primaryActivator(LogicalKeyboardKey.enter): _save,
+    primaryActivator(LogicalKeyboardKey.numpadEnter): _save,
+  };
+
+  Future<void> _persist({required bool close}) async {
     if (!_form.currentState!.validate()) return;
     final navigator = Navigator.of(context);
+    final overlay = rootOverlayOf(context);
     final service = ref.read(budgetServiceProvider);
     try {
       final saved = await service.saveCategory(_input(_parentId));
-      navigator.pop(saved);
+      _savedId = saved;
+      if (close) {
+        navigator.pop(saved);
+      } else {
+        showInfoToast(overlay, 'Saved');
+      }
     } on BudgetCycleException catch (e) {
       setState(() => _error = e.message);
     } on BudgetGroupException catch (e) {
@@ -1000,7 +1041,7 @@ class _BudgetCategoryDialogState extends ConsumerState<BudgetCategoryDialog> {
         onChanged: (v) => setState(() => _useAccount = v),
       ),
     ];
-    return AlertDialog(
+    return CallbackShortcuts(bindings: _keys, child: AlertDialog(
       title: Row(
         children: [
           Expanded(
@@ -1287,7 +1328,7 @@ class _BudgetCategoryDialogState extends ConsumerState<BudgetCategoryDialog> {
       ),
       actions: [
         TextButton(
-          onPressed: () => Navigator.of(context).pop(),
+          onPressed: () => Navigator.of(context).pop(_savedId),
           child: const Text('Cancel'),
         ),
         FilledButton(
@@ -1296,7 +1337,7 @@ class _BudgetCategoryDialogState extends ConsumerState<BudgetCategoryDialog> {
           child: const Text('Save'),
         ),
       ],
-    );
+    ));
   }
 }
 
@@ -1367,6 +1408,11 @@ class _BudgetTransactionDialogState
   bool _actionAllDay = false;
   DateTime? _date;
   String? _error;
+
+  /// Set by Ctrl+S on a NEW transaction: later saves update this row.
+  String? _savedId;
+  double? _savedRateCount;
+  double? _savedRateInteract;
 
   static String _opt(double? v) => v == null ? '' : budgetNumber(v);
 
@@ -1526,6 +1572,19 @@ class _BudgetTransactionDialogState
     if (await _write()) navigator.pop();
   }
 
+  /// Ctrl+S: the same write, the dialog stays open and a toast confirms.
+  Future<void> _saveStay() async {
+    final overlay = rootOverlayOf(context);
+    if (!await _write()) return;
+    showInfoToast(overlay, 'Saved');
+  }
+
+  late final Map<ShortcutActivator, VoidCallback> _keys = {
+    primaryActivator(LogicalKeyboardKey.keyS): _saveStay,
+    primaryActivator(LogicalKeyboardKey.enter): _save,
+    primaryActivator(LogicalKeyboardKey.numpadEnter): _save,
+  };
+
   /// Saves this transaction's edits, copies it (Undo in a toast), closes this
   /// dialog and opens the copy's.
   Future<void> _duplicate() async {
@@ -1575,6 +1634,7 @@ class _BudgetTransactionDialogState
     if (!_form.currentState!.validate()) return false;
     final service = ref.read(budgetServiceProvider);
     final existing = widget.existing?.row;
+    final savedId = _savedId;
     final quantity = parseBudgetNumber(_quantity.text) ?? 1;
     final price = parseBudgetNumber(_price.text);
     // Only a rate the user changed counts as "typed" (and moves the account).
@@ -1584,30 +1644,40 @@ class _BudgetTransactionDialogState
     }
 
     try {
-      if (existing == null) {
-        await service.createTransaction(
+      final rc = typed(_rateCount, _savedRateCount ?? existing?.rateCount);
+      final ri = typed(
+        _rateInteract,
+        _savedRateInteract ?? existing?.rateInteract,
+      );
+      if (existing == null && savedId == null) {
+        _savedId = await service.createTransaction(
           categoryId: _categoryId!,
           name: _name.text.trim(),
           actionId: _actionId,
           date: _actionId == null ? _date : null,
           quantity: quantity,
           unitPrice: price,
-          rateCount: typed(_rateCount, null),
-          rateInteract: typed(_rateInteract, null),
+          rateCount: rc,
+          rateInteract: ri,
         );
       } else {
         await service.updateTransaction(
-          existing.id,
+          existing?.id ?? savedId!,
           name: _name.text.trim(),
           categoryId: _categoryId,
           actionId: Value(_actionId),
-          date: _actionId == null ? (_date ?? widget.existing!.date) : null,
+          date: _actionId == null ? (_date ?? widget.existing?.date) : null,
           quantity: quantity,
           unitPrice: price,
-          rateCount: typed(_rateCount, existing.rateCount),
-          rateInteract: typed(_rateInteract, existing.rateInteract),
+          rateCount: rc,
+          rateInteract: ri,
         );
       }
+      // The saved rates are the baseline now: an unchanged rate does not move
+      // the account again on the next save.
+      _savedRateCount = parseBudgetNumber(_rateCount.text) ?? _savedRateCount;
+      _savedRateInteract =
+          parseBudgetNumber(_rateInteract.text) ?? _savedRateInteract;
       return true;
     } on BudgetGroupException catch (e) {
       setState(() => _error = e.message);
@@ -1697,7 +1767,7 @@ class _BudgetTransactionDialogState
           ),
         );
 
-    return AlertDialog(
+    return CallbackShortcuts(bindings: _keys, child: AlertDialog(
       title: Row(
         children: [
           Expanded(
@@ -1910,6 +1980,8 @@ class _BudgetTransactionDialogState
                         : 'now ${budgetNumber(countAccount.rateToBase)}',
                   ),
                   validator: optionalNumber,
+                  onChanged: (_) => setState(() {}),
+                  onFieldSubmitted: (_) => _save(),
                 ),
                 TextFormField(
                   key: const ValueKey('tx-rate-interact'),
@@ -1921,6 +1993,8 @@ class _BudgetTransactionDialogState
                         : 'now ${budgetNumber(useAccount.rateToBase)}',
                   ),
                   validator: optionalNumber,
+                  onChanged: (_) => setState(() {}),
+                  onFieldSubmitted: (_) => _save(),
                 ),
               ]),
             ]),
@@ -1951,7 +2025,7 @@ class _BudgetTransactionDialogState
           child: const Text('Save'),
         ),
       ],
-    );
+    ));
   }
 }
 

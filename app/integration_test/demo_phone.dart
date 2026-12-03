@@ -162,7 +162,7 @@ Future<void> phoneDemo(
 
   // ------------------------------------------------------------------- Growth
   await demo.scene('Growth directions');
-  await nav('Growth Directions');
+  await nav('Growth');
   await demo.scroll(dy: 700);
   await demo.tap(find.text('List').first, note: 'List tab');
   await demo.scroll(dy: 600);

@@ -367,7 +367,7 @@ void main() {
       );
     });
     await step('Mindmap', () async {
-      await tapText('Growth Directions');
+      await tapText('Growth');
       await tapText('Mindmap');
       await tester.tap(
         find.byTooltip('Find a direction').first,

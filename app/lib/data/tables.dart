@@ -167,7 +167,7 @@ class ActionOccurrencesTable extends Table {
 ///   directions it depends on), `count` (each finished action counts 1) or
 ///   `hours` (finished actions count their duration).
 /// - `time_window`: how far back finished actions count (`week`, `month`,
-///   `year`, `five_years`); null for boolean directions. Named `time_window`
+///   `three_months`, `half_year`, `nine_months`, `year`, `five_years`); null for boolean directions. Named `time_window`
 ///   because `window` is a reserved SQL word.
 /// - `target`: the amount that means 100% progress for count/hours.
 /// - `is_main`: a main growth direction, always weighing 1000.
@@ -202,7 +202,8 @@ class MetricsTable extends Table {
   List<String> get customConstraints => [
     "CHECK (kind IN ('boolean','count','hours'))",
     "CHECK (time_window IS NULL OR time_window IN "
-        "('week','month','year','five_years'))",
+        "('week','month','three_months','half_year','nine_months',"
+        "'year','five_years'))",
     "CHECK (kind = 'boolean' OR time_window IS NOT NULL)",
   ];
 }

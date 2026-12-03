@@ -163,7 +163,7 @@ void main() {
     check('Actions/All');
     await tapText(tester, 'Templates');
     check('Templates');
-    await tapText(tester, 'Growth Directions');
+    await tapText(tester, 'Growth');
     check('Growth/Balance');
     for (final tab in ['List', 'Mindmap']) {
       await tapText(tester, tab);
@@ -208,7 +208,7 @@ void main() {
     // The sync dialog (client role).
     await dialog('Sync dialog', find.byKey(const ValueKey('sync-status')));
     // Growth: a direction (List tab) and the new-direction dialog.
-    await tapText(tester, 'Growth Directions');
+    await tapText(tester, 'Growth');
     await tapText(tester, 'List');
     await dialog('Growth direction (existing)', find.text('Exercise'));
     await dialog(

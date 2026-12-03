@@ -143,6 +143,35 @@ void main() {
     await unmount(tester);
   });
 
+  testWidgets('a 3-month direction is listed under the Longer row', (
+    tester,
+  ) async {
+    await pumpScreen(
+      tester,
+      seed: (m, a) async {
+        await m.saveMetric(
+          name: 'Quarterly read',
+          kind: MetricKind.count,
+          window: MetricWindow.threeMonths,
+          target: 5,
+        );
+      },
+    );
+
+    expect(find.text('Focus On (Longer)'), findsOneWidget);
+    expect(find.text('Decrease It (Longer)'), findsOneWidget);
+    final focus = find.byKey(const ValueKey('board-focusOn-longer'));
+    // Weight 0 (no path to a main) = urgency 0, so it is on Decrease It.
+    final decrease = find.byKey(const ValueKey('board-decreaseIt-longer'));
+    expect(focus, findsOneWidget);
+    expect(decrease, findsOneWidget);
+    expect(
+      find.descendant(of: decrease, matching: find.text('Quarterly read')),
+      findsOneWidget,
+    );
+    await unmount(tester);
+  });
+
   testWidgets('a board shows 10 rows and "Show more" reveals the rest', (
     tester,
   ) async {

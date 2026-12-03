@@ -39,6 +39,9 @@ void main() {
     test('a window length stands for its average number of days', () {
       expect(windowDays(MetricWindow.week), 7);
       expect(windowDays(MetricWindow.month), closeTo(30.4375, 1e-9));
+      expect(windowDays(MetricWindow.threeMonths), closeTo(91.3125, 1e-9));
+      expect(windowDays(MetricWindow.halfYear), closeTo(182.625, 1e-9));
+      expect(windowDays(MetricWindow.nineMonths), closeTo(273.9375, 1e-9));
       expect(windowDays(MetricWindow.year), closeTo(365.25, 1e-9));
       expect(windowDays(MetricWindow.fiveYears), closeTo(1826.25, 1e-9));
     });

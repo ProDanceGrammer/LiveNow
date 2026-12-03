@@ -26,6 +26,17 @@ void main() {
       expect(windowStart(now, MetricWindow.year), utc(2025, 9, 28, 21));
       expect(windowStart(now, MetricWindow.fiveYears), utc(2021, 9, 28, 21));
     });
+    test('3, 6 and 9 months are calendar months back, day-aligned', () {
+      expect(windowStart(now, MetricWindow.threeMonths), utc(2026, 6, 28, 21));
+      expect(windowStart(now, MetricWindow.halfYear), utc(2026, 3, 28, 21));
+      expect(windowStart(now, MetricWindow.nineMonths), utc(2025, 12, 28, 21));
+    });
+    test('a month-end day clamps to the shorter month', () {
+      final may31 = utc(2026, 5, 31, 10);
+      expect(windowStart(may31, MetricWindow.threeMonths), utc(2026, 2, 27, 21));
+      final nov30 = utc(2026, 11, 30, 10);
+      expect(windowStart(nov30, MetricWindow.nineMonths), utc(2026, 2, 27, 21));
+    });
     test('just after local midnight the day has already rolled over', () {
       final justAfter = utc(2026, 9, 29, 21, 5); // 00:05 local on 30 Sep
       expect(windowStart(justAfter, MetricWindow.week), utc(2026, 9, 23, 21));
@@ -311,6 +322,24 @@ void main() {
       },
     );
 
+    test('3, 6 and 9 months are the "longer" row', () {
+      for (final w in [
+        MetricWindow.threeMonths,
+        MetricWindow.halfYear,
+        MetricWindow.nineMonths,
+      ]) {
+        expect(balanceGroupOf(m(MetricKind.count, w, 2)), BalanceGroup.longer);
+        expect(balanceGroupOf(m(MetricKind.hours, w, 50)), BalanceGroup.longer);
+      }
+    });
+
+    test('decrease-urgency limits continue 1 / 10 / 100 / 1000', () {
+      expect(decreaseUrgencyLimit(BalanceGroup.daily), 1);
+      expect(decreaseUrgencyLimit(BalanceGroup.weekly), 10);
+      expect(decreaseUrgencyLimit(BalanceGroup.monthly), 100);
+      expect(decreaseUrgencyLimit(BalanceGroup.longer), 1000);
+    });
+
     MetricStat stat(double urgency, [double progress = 50]) =>
         MetricStat(fact: 0, progress: progress, urgency: urgency);
 
@@ -375,6 +404,80 @@ void main() {
       );
       expect(averageProgress(rows), 50);
       expect(averageProgress(const []), isNull);
+    });
+  });
+
+  group('previewStat (the dialog live figures)', () {
+    final now = utc(2026, 9, 29, 10);
+    const saved = GrowthMetric(
+      id: 'p',
+      name: 'p',
+      kind: MetricKind.count,
+      window: MetricWindow.week,
+      target: 4,
+      weight: 100,
+    );
+    LinkedActionFact fact(DateTime at) => LinkedActionFact(
+      metricId: 'p',
+      isDone: true,
+      windowTime: at,
+      duration: const Duration(hours: 2),
+    );
+    // Two inside the last week, one 40 days ago.
+    final facts = [
+      fact(utc(2026, 9, 27, 10)),
+      fact(utc(2026, 9, 28, 10)),
+      fact(utc(2026, 8, 20, 10)),
+    ];
+    MetricStat? preview({
+      MetricKind kind = MetricKind.count,
+      MetricWindow? window = MetricWindow.week,
+      double? target,
+    }) => previewStat(
+      metrics: const [saved],
+      graph: GrowthGraph(const []),
+      facts: facts,
+      nowUtc: now,
+      metricId: 'p',
+      kind: kind,
+      window: window,
+      target: target,
+    );
+
+    test('no change = the saved figures', () {
+      final s = preview()!;
+      expect((s.fact, s.progress), (2, 50));
+    });
+    test('a changed target changes progress and urgency', () {
+      final s = preview(target: 2)!;
+      expect(s.progress, 100);
+      expect(s.urgency, lessThan(preview()!.urgency));
+    });
+    test('an invalid (null) target keeps the saved one', () {
+      expect(preview(target: null)!.progress, 50);
+    });
+    test('a longer period recounts the fact', () {
+      final s = preview(window: MetricWindow.threeMonths)!;
+      expect((s.fact, s.progress), (3, 75));
+    });
+    test('hours kind counts durations', () {
+      final s = preview(kind: MetricKind.hours, target: 12)!;
+      expect(s.fact, 4);
+      expect(s.progress, closeTo(33.33, 0.01));
+    });
+    test('an unknown id gives null', () {
+      expect(
+        previewStat(
+          metrics: const [saved],
+          graph: GrowthGraph(const []),
+          facts: facts,
+          nowUtc: now,
+          metricId: 'zzz',
+          kind: MetricKind.count,
+          window: MetricWindow.week,
+        ),
+        isNull,
+      );
     });
   });
 }

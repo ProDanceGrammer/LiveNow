@@ -323,6 +323,9 @@ String describeDirection(GrowthMetric m) {
   final window = switch (m.window) {
     MetricWindow.week => 'per week',
     MetricWindow.month => 'per 30 days',
+    MetricWindow.threeMonths => 'per 3 months',
+    MetricWindow.halfYear => 'per half year',
+    MetricWindow.nineMonths => 'per 9 months',
     MetricWindow.year => 'per year',
     MetricWindow.fiveYears => 'per 5 years',
     null => '',

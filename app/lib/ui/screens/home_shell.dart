@@ -156,8 +156,9 @@ class _HomeShellState extends ConsumerState<HomeShell>
     InstantRailItem(icon: Icons.people_alt_outlined, label: 'People'),
   ];
 
-  /// Bottom-navigation labels on a phone (the rail's two-line ones are long).
-  static const _phoneLabels = ['Actions', 'Growth Directions', 'Budget', 'People'];
+  /// Bottom-navigation labels on a phone: short, so each fits ONE line in a
+  /// quarter of the width (a wrapped label pushed its icon out of line).
+  static const _phoneLabels = ['Actions', 'Growth', 'Budget', 'People'];
 
   static const _titles = [
     null, // Actions: the active sub-view's name
@@ -355,33 +356,22 @@ class _HomeShellState extends ConsumerState<HomeShell>
           : GlassSurface(
               radius: 0,
               shadow: false,
-              // A smaller label so "Growth Directions" stays on ONE line (a
-              // wrapped label pushed its icon up out of line with the others).
-              child: NavigationBarTheme(
-                data: NavigationBarTheme.of(context).copyWith(
-                  labelPadding: EdgeInsets.zero,
-                  labelTextStyle: WidgetStatePropertyAll(
-                    Theme.of(context).textTheme.labelMedium
-                        ?.copyWith(fontSize: 10.5, fontWeight: FontWeight.w500),
-                  ),
-                ),
-                child: NavigationBar(
-                  key: const ValueKey('phone-nav'),
-                  backgroundColor: Colors.transparent,
-                  elevation: 0,
-                  selectedIndex: _index,
-                  onDestinationSelected: (i) => setState(() {
-                    _index = i;
-                    _visited.add(i);
-                  }),
-                  destinations: [
-                    for (var i = 0; i < _destinations.length; i++)
-                      NavigationDestination(
-                        icon: Icon(_destinations[i].icon),
-                        label: _phoneLabels[i],
-                      ),
-                  ],
-                ),
+              child: NavigationBar(
+                key: const ValueKey('phone-nav'),
+                backgroundColor: Colors.transparent,
+                elevation: 0,
+                selectedIndex: _index,
+                onDestinationSelected: (i) => setState(() {
+                  _index = i;
+                  _visited.add(i);
+                }),
+                destinations: [
+                  for (var i = 0; i < _destinations.length; i++)
+                    NavigationDestination(
+                      icon: Icon(_destinations[i].icon),
+                      label: _phoneLabels[i],
+                    ),
+                ],
               ),
             ),
     );
@@ -406,7 +396,7 @@ class _HomeShellState extends ConsumerState<HomeShell>
                 IconButton(
                   key: ValueKey('phone-rail-$i'),
                   isSelected: i == _index,
-                  tooltip: _phoneLabels[i],
+                  tooltip: _destinations[i].label,
                   icon: Icon(_destinations[i].icon),
                   style: IconButton.styleFrom(
                     backgroundColor: i == _index

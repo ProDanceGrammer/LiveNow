@@ -41,6 +41,9 @@ enum MetricKind {
 enum MetricWindow {
   week('week'),
   month('month'),
+  threeMonths('three_months'),
+  halfYear('half_year'),
+  nineMonths('nine_months'),
   year('year'),
   fiveYears('five_years');
 
@@ -98,6 +101,26 @@ class GrowthMetric {
   /// The name as shown in lists: `🚓 Name`, or just the name without an icon.
   String get label => metricLabel(name, icon);
 
+  /// A copy with another type / period / target (the dialog's live preview).
+  /// [window] is replaced as given, so null clears it.
+  GrowthMetric copyWith({
+    MetricKind? kind,
+    MetricWindow? window,
+    double? target,
+  }) => GrowthMetric(
+    id: id,
+    name: name,
+    kind: kind ?? this.kind,
+    window: window,
+    target: target ?? this.target,
+    isMain: isMain,
+    weight: weight,
+    importanceLevel: importanceLevel,
+    icon: icon,
+    posX: posX,
+    posY: posY,
+  );
+
   factory GrowthMetric.fromRow(Metric row) => GrowthMetric(
     id: row.id,
     name: row.name,
@@ -122,6 +145,9 @@ class GrowthMetric {
 DateTime windowStart(DateTime nowUtc, MetricWindow window) => switch (window) {
   MetricWindow.week => calendarAddDays(localDayStart(nowUtc), -6),
   MetricWindow.month => localDayStartMonthsBack(nowUtc, 1),
+  MetricWindow.threeMonths => localDayStartMonthsBack(nowUtc, 3),
+  MetricWindow.halfYear => localDayStartMonthsBack(nowUtc, 6),
+  MetricWindow.nineMonths => localDayStartMonthsBack(nowUtc, 9),
   MetricWindow.year => localDayStartMonthsBack(nowUtc, 12),
   MetricWindow.fiveYears => localDayStartMonthsBack(nowUtc, 60),
 };
@@ -425,6 +451,36 @@ Map<String, MetricStat> computeStats({
   return stats;
 }
 
+/// The stat of direction [metricId] as it WOULD be with another [kind],
+/// [window] and [target] (the direction dialog's live figures, nothing is
+/// saved). A null [target] keeps the saved one; the weight stays the saved
+/// one. Null when [metricId] is not among [metrics].
+MetricStat? previewStat({
+  required List<GrowthMetric> metrics,
+  required GrowthGraph graph,
+  required Iterable<LinkedActionFact> facts,
+  required DateTime nowUtc,
+  required String metricId,
+  required MetricKind kind,
+  required MetricWindow? window,
+  double? target,
+}) {
+  final saved = metrics.where((m) => m.id == metricId).firstOrNull;
+  if (saved == null) return null;
+  final changed = saved.copyWith(
+    kind: kind,
+    window: kind == MetricKind.boolean ? null : (window ?? MetricWindow.week),
+    target: target,
+  );
+  final stats = computeStats(
+    metrics: [for (final m in metrics) m.id == metricId ? changed : m],
+    graph: graph,
+    facts: facts,
+    nowUtc: nowUtc,
+  );
+  return stats[metricId];
+}
+
 /// Everything the growth-direction screens show, computed together at one
 /// instant so the tabs never disagree.
 class GrowthSnapshot {
@@ -447,7 +503,7 @@ class GrowthSnapshot {
 
 // ---- Balance Dashboard ------------------------------------------------------
 
-enum BalanceGroup { daily, weekly, monthly }
+enum BalanceGroup { daily, weekly, monthly, longer }
 
 enum BalanceSide { focusOn, decreaseIt }
 
@@ -456,7 +512,7 @@ const int kBalancePageSize = 10;
 
 /// Which dashboard row a direction belongs to (null = not on the dashboard):
 /// weekly windows split by how often the target is hit (more than 7 actions or
-/// 3 hours a week is "daily"), 30-day ones are "monthly"; boolean, yearly and
+/// 3 hours a week is "daily"), 30-day ones are "monthly", 3/6/9-month ones "longer"; boolean, yearly and
 /// 5-year directions are not shown. Mirrors the Notion board filters.
 BalanceGroup? balanceGroupOf(GrowthMetric m) {
   if (m.kind == MetricKind.boolean) return null;
@@ -466,6 +522,10 @@ BalanceGroup? balanceGroupOf(GrowthMetric m) {
       return m.target > dailyAbove ? BalanceGroup.daily : BalanceGroup.weekly;
     case MetricWindow.month:
       return BalanceGroup.monthly;
+    case MetricWindow.threeMonths:
+    case MetricWindow.halfYear:
+    case MetricWindow.nineMonths:
+      return BalanceGroup.longer;
     case MetricWindow.year:
     case MetricWindow.fiveYears:
     case null:
@@ -478,6 +538,7 @@ double decreaseUrgencyLimit(BalanceGroup group) => switch (group) {
   BalanceGroup.daily => 1,
   BalanceGroup.weekly => 10,
   BalanceGroup.monthly => 100,
+  BalanceGroup.longer => 1000,
 };
 
 class BalanceRow {

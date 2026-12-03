@@ -62,7 +62,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.forTesting(super.executor);
 
   @override
-  int get schemaVersion => 21;
+  int get schemaVersion => 22;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -235,6 +235,13 @@ class AppDatabase extends _$AppDatabase {
         await m.createTable(peopleTable);
         await m.createTable(appSettingsTable);
         await seedPeopleLists(this);
+      }
+      if (from < 22) {
+        // Directions get 3 / 6 / 9-month periods: the time_window CHECK
+        // changes, so `metrics` is rebuilt (foreign keys are off during the
+        // rebuild, links survive). No newColumns: every column already exists
+        // in the old table here (an older step's rebuild/addColumn ran first).
+        await m.alterTable(TableMigration(metricsTable));
       }
       if (from < 14) {
         // Planning: plan items, their per-day overrides, and the link from a

@@ -280,6 +280,7 @@ class _BalanceBoardState extends State<_BalanceBoard> {
     BalanceGroup.daily: 'Daily',
     BalanceGroup.weekly: 'Weekly',
     BalanceGroup.monthly: 'Monthly',
+    BalanceGroup.longer: 'Longer',
   };
 
   @override

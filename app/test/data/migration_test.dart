@@ -1,4 +1,6 @@
 import 'package:drift/drift.dart' show Value;
+import 'dart:io';
+
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:livenow/data/database.dart';
@@ -805,6 +807,121 @@ void main() {
     final n = await db
         .customSelect(
           "SELECT COUNT(*) AS n FROM sync_versions WHERE tbl = 'plan_collections' AND row_id = 'pc1'",
+        )
+        .getSingle();
+    expect(n.read<int>('n'), 1);
+  });
+
+  test('a v21 database gets the v22 metrics rebuild: rows kept, new periods accepted', () async {
+    final dir = Directory.systemTemp.createTempSync('livenow_mig22_');
+    final file = File('${dir.path}/db.sqlite');
+    addTearDown(() {
+      try {
+        dir.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+
+    // A current database turned back into v21: `metrics` with the OLD check.
+    final first = AppDatabase.forTesting(NativeDatabase(file));
+    await first.customStatement('SELECT 1');
+    await first.customStatement('PRAGMA foreign_keys = OFF');
+    await first.customStatement('DROP TABLE metrics');
+    await first.customStatement('''
+      CREATE TABLE metrics (
+        id TEXT NOT NULL PRIMARY KEY,
+        name TEXT NOT NULL,
+        weight REAL NOT NULL DEFAULT 0,
+        kind TEXT NOT NULL DEFAULT 'boolean',
+        time_window TEXT NULL,
+        target REAL NOT NULL DEFAULT 1,
+        is_main INTEGER NOT NULL DEFAULT 0,
+        importance_level INTEGER NOT NULL DEFAULT 0,
+        icon TEXT NULL,
+        pos_x REAL NULL,
+        pos_y REAL NULL,
+        CHECK (kind IN ('boolean','count','hours')),
+        CHECK (time_window IS NULL OR time_window IN
+          ('week','month','year','five_years')),
+        CHECK (kind = 'boolean' OR time_window IS NOT NULL)
+      )''');
+    await first.customStatement(
+      "INSERT INTO metrics (id, name, weight, kind, time_window, target, "
+      "is_main, importance_level, icon, pos_x, pos_y) "
+      "VALUES ('m1', 'Reading', 7, 'count', 'year', 12, 1, 3, 'B', 1.5, 2.5)",
+    );
+    // Links that point at `metrics`: they must survive the rebuild with
+    // foreign keys ON (as the app opens its database), not be cascaded away.
+    await first.customStatement(
+      "INSERT INTO metrics (id, name) VALUES ('m2', 'Books')",
+    );
+    await first.customStatement(
+      "INSERT INTO metric_dependencies (id, metric_id, depends_on_id) "
+      "VALUES ('d1', 'm1', 'm2')",
+    );
+    await first
+        .into(first.actionsTable)
+        .insert(
+          ActionsTableCompanion.insert(
+            id: 'a1',
+            name: 'Read a chapter',
+            createdAt: 't',
+            updatedAt: 't',
+          ),
+        );
+    await first.customStatement(
+      "INSERT INTO action_metrics (id, action_id, metric_id) "
+      "VALUES ('l1', 'a1', 'm1')",
+    );
+    await first.customStatement('PRAGMA user_version = 21');
+    await first.close();
+
+    final db = AppDatabase.forTesting(
+      NativeDatabase(
+        file,
+        setup: (raw) => raw.execute('PRAGMA foreign_keys = ON;'),
+      ),
+    );
+    addTearDown(db.close);
+    expect(
+      (await db.select(db.metricDependenciesTable).get()).map((d) => d.id),
+      ['d1'],
+    );
+    expect(
+      (await db.select(db.actionMetricsTable).get()).map((l) => l.id),
+      ['l1'],
+    );
+    final m = await (db.select(db.metricsTable)
+          ..where((t) => t.id.equals('m1')))
+        .getSingle();
+    expect(
+      (m.id, m.name, m.weight, m.kind, m.timeWindow, m.target, m.isMain),
+      ('m1', 'Reading', 7.0, 'count', 'year', 12.0, true),
+    );
+    expect((m.importanceLevel, m.icon, m.posX, m.posY), (3, 'B', 1.5, 2.5));
+
+    for (final w in ['three_months', 'half_year', 'nine_months']) {
+      await db.customStatement(
+        "UPDATE metrics SET time_window = '$w' WHERE id = 'm1'",
+      );
+      final row = await db
+          .customSelect("SELECT time_window FROM metrics WHERE id = 'm1'")
+          .getSingle();
+      expect(row.read<String>('time_window'), w);
+    }
+    await expectLater(
+      db.customStatement(
+        "UPDATE metrics SET time_window = 'decade' WHERE id = 'm1'",
+      ),
+      throwsA(anything),
+    );
+    // The sync triggers were recreated on the rebuilt table.
+    await db.customStatement(
+      "UPDATE metrics SET name = 'Reading 2' WHERE id = 'm1'",
+    );
+    final n = await db
+        .customSelect(
+          "SELECT COUNT(*) AS n FROM sync_versions "
+          "WHERE tbl = 'metrics' AND row_id = 'm1'",
         )
         .getSingle();
     expect(n.read<int>('n'), 1);

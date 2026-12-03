@@ -14,7 +14,7 @@ abstract final class AppSettingKeys {
     meetPrefix: 'Meet ',
     overdueDays: '2',
     birthdayName: 'Birthday of +{Name}',
-    giftName: 'Buy a gift to birthday for +{Name}',
+    giftName: 'Buy a gift to birthday for {Name}',
     giftDays: '14',
   };
 }
@@ -79,12 +79,13 @@ class AppSettingsService {
         },
       );
 
-  /// The setting [key] as a template filled with [name]. The birthday and gift
-  /// names always contain `+name`.
+  /// The setting [key] as a template filled with [name]. The birthday name
+  /// always contains `+name`; the gift never does.
   Future<String> fill(String key, String name) async {
     final t = await get(key);
-    final mention =
-        key == AppSettingKeys.birthdayName || key == AppSettingKeys.giftName;
-    return mention ? fillMentionTemplate(t, name) : fillNameTemplate(t, name);
+    if (key == AppSettingKeys.birthdayName) return fillMentionTemplate(t, name);
+    // The gift is NOT an interaction: no +name, even if the template has one.
+    if (key == AppSettingKeys.giftName) return fillLegacyTemplate(t, name);
+    return fillNameTemplate(t, name);
   }
 }

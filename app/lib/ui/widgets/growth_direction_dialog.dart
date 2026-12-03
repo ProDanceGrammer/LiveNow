@@ -219,12 +219,32 @@ class _GrowthDirectionDialogState extends ConsumerState<GrowthDirectionDialog>
     final phone = usePhoneLayout(context);
     final snapshot = ref.watch(growthSnapshotProvider).value;
     final live = _isEditing ? snapshot?.byId[widget.existing!.id] : null;
-    final stat = _isEditing ? snapshot?.statOf(widget.existing!.id) : null;
+    final linkedRows =
+        ref.watch(metricLinkedActionsProvider).value ??
+        const <(String, ActionRow)>[];
     final hasLinkedActions =
-        _isEditing &&
-        (ref.watch(metricLinkedActionsProvider).value ??
-                const <(String, ActionRow)>[])
-            .any((l) => l.$1 == widget.existing!.id);
+        _isEditing && linkedRows.any((l) => l.$1 == widget.existing!.id);
+    // Live figures: the saved direction recomputed with the TYPED type,
+    // period and target (nothing is saved until Save).
+    final typedTarget = double.tryParse(_target.text.trim().replaceAll(',', '.'));
+    final stat = !_isEditing || snapshot == null
+        ? null
+        : previewStat(
+            metrics: snapshot.metrics,
+            graph: snapshot.graph,
+            facts: [
+              for (final (metricId, action) in linkedRows)
+                LinkedActionFact.fromAction(metricId, action),
+            ],
+            nowUtc: DateTime.now().toUtc(),
+            metricId: widget.existing!.id,
+            kind: _kind,
+            window: _window,
+            target:
+                typedTarget != null && typedTarget.isFinite && typedTarget > 0
+                ? typedTarget
+                : null,
+          );
     final infoStyle = Theme.of(context).textTheme.bodySmall
         ?.copyWith(color: context.glass.textSecondary);
 
@@ -291,7 +311,7 @@ class _GrowthDirectionDialogState extends ConsumerState<GrowthDirectionDialog>
                             child: _GrowthInfoRow(
                               live: live,
                               stat: stat,
-                              savedKind: widget.existing!.kind,
+                              kind: _kind,
                               style: infoStyle,
                               stacked: phone,
                             ),
@@ -314,6 +334,9 @@ class _GrowthDirectionDialogState extends ConsumerState<GrowthDirectionDialog>
                             options: const {
                               MetricWindow.week: 'Week',
                               MetricWindow.month: 'Month',
+                              MetricWindow.threeMonths: '3 months',
+                              MetricWindow.halfYear: 'Half year',
+                              MetricWindow.nineMonths: '9 months',
                               MetricWindow.year: 'Year',
                               MetricWindow.fiveYears: '5 years',
                             },
@@ -332,6 +355,7 @@ class _GrowthDirectionDialogState extends ConsumerState<GrowthDirectionDialog>
                               decimal: true,
                             ),
                             textInputAction: TextInputAction.done,
+                            onChanged: (_) => setState(() {}),
                             onFieldSubmitted: (_) {
                               if (_relationsLoaded) _save();
                             },
@@ -572,19 +596,19 @@ String formatFact(MetricKind kind, double fact) {
 }
 
 /// progress (+ thin bar) - level - weight - urgency - fact (count/hours only,
-/// by the SAVED kind). [stacked] (phone): the progress line first, all the
+/// by the TYPED kind). [stacked] (phone): the progress line first, all the
 /// other values together on the line below it.
 class _GrowthInfoRow extends StatelessWidget {
   final GrowthMetric live;
   final MetricStat stat;
-  final MetricKind savedKind;
+  final MetricKind kind;
   final TextStyle? style;
   final bool stacked;
 
   const _GrowthInfoRow({
     required this.live,
     required this.stat,
-    required this.savedKind,
+    required this.kind,
     required this.style,
     this.stacked = false,
   });
@@ -620,9 +644,9 @@ class _GrowthInfoRow extends StatelessWidget {
       ParamValue.level('${live.importanceLevel}', style: style),
       ParamValue.weight('${live.weight.round()}', style: style),
       ParamValue.urgency(stat.urgency.toStringAsFixed(1), style: style),
-      if (savedKind != MetricKind.boolean)
+      if (kind != MetricKind.boolean)
         ParamValue.fact(
-          formatFact(savedKind, stat.fact),
+          formatFact(kind, stat.fact),
           key: const ValueKey('dialogFact'),
           style: style,
         ),

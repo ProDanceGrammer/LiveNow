@@ -173,9 +173,11 @@ void main() {
             text.toLowerCase(),
   );
 
-  Future<void> go(WidgetTester tester, String text) async {
+  /// [phone]: the section's shorter label on the phone bottom bar.
+  Future<void> go(WidgetTester tester, String text, {String? phone}) async {
     var f = labelled(text).hitTestable();
     if (f.evaluate().isEmpty) f = labelled(text);
+    if (f.evaluate().isEmpty && phone != null) f = labelled(phone);
     await tester.ensureVisible(f.first);
     await tester.pump();
     await tester.tap(f.first);
@@ -207,7 +209,7 @@ void main() {
       await go(tester, t);
       check(t);
     }
-    await go(tester, 'Growth directions');
+    await go(tester, 'Growth directions', phone: 'Growth');
     check('Growth');
     await go(tester, 'Budget');
     check('Budget');
@@ -674,7 +676,7 @@ void main() {
           await go(tester, t);
           await audit(t);
         }
-        await go(tester, 'Growth directions');
+        await go(tester, 'Growth directions', phone: 'Growth');
         await audit('Growth');
         await go(tester, 'Budget');
         await audit('Budget');

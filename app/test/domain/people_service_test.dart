@@ -280,7 +280,7 @@ void main() {
       expect(b.isAllDay, isTrue);
       expect(dateTimeFromDb(b.startAt), local(2026, 12, 5));
       final g = await action(r.giftId!);
-      expect(g.name, 'Buy a gift to birthday for +Mom');
+      expect(g.name, 'Buy a gift to birthday for Mom');
       expect(dateTimeFromDb(g.startAt), local(2026, 11, 21));
 
       final again = await people.scheduleBirthday(p, now);
@@ -313,7 +313,7 @@ void main() {
       expect(await db.select(db.actionDependenciesTable).get(), isEmpty);
     });
 
-    test('names carry +Name and are Mom\'s interactions', () async {
+    test('only the birthday is an interaction of Mom, not the gift; Mom\'s interactions', () async {
       final p = await people.createPerson(
         name: 'Mom',
         birthDay: 5,
@@ -321,7 +321,7 @@ void main() {
       );
       final r = await people.scheduleBirthday(p, now);
       final ids = {for (final i in await people.interactionsOf(p)) i.actionId};
-      expect(ids, {r.birthdayId, r.giftId});
+      expect(ids, {r.birthdayId});
       expect((await action(r.birthdayId)).name, contains('+Mom'));
     });
 

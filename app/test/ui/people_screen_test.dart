@@ -25,6 +25,7 @@ void main() {
         // 60 days ahead: the gift day (14 days before) is always still ahead.
         birthDay: DateTime.now().add(const Duration(days: 60)).day,
         birthMonth: DateTime.now().add(const Duration(days: 60)).month,
+        birthYear: 1990,
       );
       bob = await s.createPerson(name: 'Bob', closenessId: friendId());
       cat = await s.createPerson(name: 'Cat', birthDay: 2, birthMonth: 3);
@@ -160,18 +161,20 @@ void main() {
       () => db.select(db.actionsTable).get(),
     ))!;
     final names = all.map((r) => r.name).toSet();
-    // Names carry +Mom, so both are Mom's interactions.
+    // Only the birthday carries +Mom; the gift is a plain name.
     expect(names, contains('Birthday of +Mom'));
-    expect(names, contains('Buy a gift to birthday for +Mom'));
+    expect(names, contains('Buy a gift to birthday for Mom'));
     // The toast shows both names, one line each.
     final toast = find.byWidgetPredicate(
       (w) =>
           w is RichText &&
           w.text.toPlainText().contains('"Birthday of +Mom"') &&
-          w.text.toPlainText().contains('"Buy a gift to birthday for +Mom"') &&
+          w.text.toPlainText().contains('"Buy a gift to birthday for Mom"') &&
           w.text.toPlainText().contains('\n'),
     );
     expect(toast, findsOneWidget);
+    // The Birthday cell shows the age.
+    expect(find.textContaining('y.o.'), findsWidgets);
     // The gift is the birthday's previous action.
     final edges = (await tester.runAsync(
       () => db.select(db.actionDependenciesTable).get(),
