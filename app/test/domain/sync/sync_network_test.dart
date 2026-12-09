@@ -7,6 +7,7 @@ import 'package:livenow/data/sync/http_transport.dart';
 import 'package:livenow/data/sync/sync_peers.dart';
 import 'package:livenow/data/sync/sync_server.dart';
 import 'package:livenow/domain/action_service.dart';
+import 'package:livenow/domain/sync/hub_addresses.dart';
 import 'package:livenow/domain/sync/sync_engine.dart';
 import 'package:livenow/domain/sync/sync_crypto.dart';
 import 'package:livenow/domain/sync/sync_protocol.dart';
@@ -508,6 +509,77 @@ void main() {
       expect((await ok.hello()).deviceId, await pc.id);
       expect((await peers.get(peer.deviceId))!.addresses.first, '127.0.0.1');
     });
+
+    test(
+      'a PC that got a new address is found on the network and remembered',
+      () async {
+        final (peer, _) = await pair();
+        final peers = SyncPeers(phone.db);
+        // The stored address is gone (a name that never resolves).
+        await peers.setAddresses(peer.deviceId, ['old-pc.invalid']);
+        int? askedPort;
+        final transport = HttpTransport(
+          peers: peers,
+          server: (await peers.get(peer.deviceId))!,
+          myDeviceId: await phone.id,
+          connectTimeout: const Duration(milliseconds: 300),
+          findHub: (port) async {
+            askedPort = port;
+            // A dead host first: skipped, the next one is ours.
+            return ['nobody.invalid', '127.0.0.1'];
+          },
+        );
+        expect((await transport.hello()).deviceId, await pc.id);
+        expect(askedPort, server.port);
+        expect((await peers.get(peer.deviceId))!.addresses.first, '127.0.0.1');
+        transport.close();
+      },
+    );
+
+    test('a search that finds nothing reports the PC unreachable', () async {
+      final (peer, _) = await pair();
+      final peers = SyncPeers(phone.db);
+      await peers.setAddresses(peer.deviceId, ['old-pc.invalid']);
+      final transport = HttpTransport(
+        peers: peers,
+        server: (await peers.get(peer.deviceId))!,
+        myDeviceId: await phone.id,
+        connectTimeout: const Duration(milliseconds: 300),
+        findHub: (_) async => const [],
+      );
+      await expectLater(transport.hello(), throwsA(isA<SyncUnreachable>()));
+      expect((await peers.get(peer.deviceId))!.addresses, ['old-pc.invalid']);
+      transport.close();
+    });
+
+    test(
+      'hello replaces stale IP addresses with the ones the PC reports',
+      () async {
+        final (peer, _) = await pair();
+        final peers = SyncPeers(phone.db);
+        await peers.setAddresses(peer.deviceId, [
+          '127.0.0.1',
+          '192.0.2.77', // an old address of the PC
+          'my-pc.example', // typed by hand: kept
+        ]);
+        final transport = HttpTransport(
+          peers: peers,
+          server: (await peers.get(peer.deviceId))!,
+          myDeviceId: await phone.id,
+          connectTimeout: const Duration(milliseconds: 500),
+        );
+        final hello = await transport.hello();
+        expect(hello.addresses, await localAddresses());
+        final stored = (await peers.get(peer.deviceId))!.addresses;
+        expect(stored.first, '127.0.0.1');
+        expect(stored, isNot(contains('192.0.2.77')));
+        expect(stored.length, lessThanOrEqualTo(kMaxPeerAddresses));
+        if (stored.length < kMaxPeerAddresses) {
+          expect(stored, contains('my-pc.example'));
+        }
+        transport.close();
+      },
+    );
 
     test('hello reports the sync version of the PC', () async {
       final (_, transport) = await pair();

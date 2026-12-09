@@ -41,27 +41,49 @@ class SyncChange {
   );
 }
 
+/// At most this many addresses are read from a hello (input from the network).
+const kMaxHelloAddresses = 16;
+
 /// What a device says about itself before a sync.
 class SyncHello {
   const SyncHello({
     required this.deviceId,
     required this.schemaVersion,
     required this.seq,
+    this.addresses = const [],
   });
   final String deviceId;
   final int schemaVersion;
   final int seq;
 
+  /// The server's current network addresses (`addrs`, sent by the sync
+  /// server so a phone can follow a PC whose address changed; empty from an
+  /// older server). An extra key: older readers ignore it.
+  final List<String> addresses;
+
+  SyncHello withAddresses(List<String> addresses) => SyncHello(
+    deviceId: deviceId,
+    schemaVersion: schemaVersion,
+    seq: seq,
+    addresses: addresses,
+  );
+
   Map<String, Object?> toJson() => {
     'device': deviceId,
     'schema': schemaVersion,
     'seq': seq,
+    if (addresses.isNotEmpty) 'addrs': addresses,
   };
 
   factory SyncHello.fromJson(Map<String, Object?> j) => SyncHello(
     deviceId: j['device']! as String,
     schemaVersion: j['schema']! as int,
     seq: j['seq']! as int,
+    addresses: [
+      if (j['addrs'] case final List<Object?> list)
+        for (final a in list)
+          if (a is String && a.isNotEmpty && a.length <= 255) a,
+    ].take(kMaxHelloAddresses).toList(),
   );
 }
 

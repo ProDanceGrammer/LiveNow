@@ -5,7 +5,8 @@
 # What this script does (safe to run again; it is also the update script after you unzip a newer build):
 #   1. copies the app (the folder this script sits in) to %LOCALAPPDATA%\LiveNowHub\app, so moving or
 #      deleting the unzipped folder cannot break the hub,
-#   2. registers the scheduled task "LiveNow Hub" (starts at your Windows login, restarts on failure),
+#   2. registers the scheduled tasks "LiveNow Hub" (at your Windows login) and "LiveNow Hub (boot)" (when
+#      Windows starts, before login); both restart the hub on failure, only one copy ever runs,
 #   3. opens TCP port 47653 for the home network and Tailscale (100.64.0.0/10) only,
 #   4. starts the hub.
 # Steps 1-3 need administrator rights: the script asks Windows for them once (a UAC prompt).
@@ -15,6 +16,7 @@ $ErrorActionPreference = 'Stop'
 $source = $PSScriptRoot
 $dest = Join-Path $env:LOCALAPPDATA 'LiveNowHub\app'
 $task = 'LiveNow Hub'
+$bootTask = 'LiveNow Hub (boot)'
 $rule = 'LiveNow hub 47653'
 
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
@@ -36,6 +38,7 @@ if ($source.TrimEnd('\') -ieq $dest.TrimEnd('\')) {
 
 # Stop a running hub first (only the copy in LiveNowHub, never the desktop window).
 Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
+Stop-ScheduledTask -TaskName $bootTask -ErrorAction SilentlyContinue
 Get-Process livenow -ErrorAction SilentlyContinue |
     Where-Object { $_.Path -like "$env:LOCALAPPDATA\LiveNowHub\*" } |
     Stop-Process -Force
@@ -55,6 +58,17 @@ $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoi
 $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
 Register-ScheduledTask -TaskName $task -Action $action -Trigger $trigger -Settings $settings `
     -Principal $principal -Description 'LiveNow sync hub (hidden, keeps the sync database running)' -Force | Out-Null
+
+# A second task starts the hub when Windows boots, before anyone logs in (S4U: no stored password, no
+# window). The data folder is given explicitly because a boot-time process may not see this user's
+# %APPDATA%. When it runs, the login task's copy finds the port taken and exits quietly (code 0);
+# if it cannot run, the login task still starts the hub as before.
+$hubDir = Join-Path $env:APPDATA 'io.livenow\livenow\hub'
+$bootAction = New-ScheduledTaskAction -Execute $exe -Argument "--hub --hub-dir `"$hubDir`"" -WorkingDirectory $dest
+$bootTrigger = New-ScheduledTaskTrigger -AtStartup
+$bootPrincipal = New-ScheduledTaskPrincipal -UserId $user -LogonType S4U -RunLevel Limited
+Register-ScheduledTask -TaskName $bootTask -Action $bootAction -Trigger $bootTrigger -Settings $settings `
+    -Principal $bootPrincipal -Description 'LiveNow sync hub at boot, before login (hidden)' -Force | Out-Null
 
 Get-NetFirewallRule -DisplayName $rule -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 New-NetFirewallRule -DisplayName $rule -Direction Inbound -Action Allow -Protocol TCP -LocalPort 47653 `

@@ -3,11 +3,13 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import '../../domain/sync/hub_addresses.dart';
 import '../../domain/sync/network_rules.dart';
 import '../../domain/sync/sync_crypto.dart';
 import '../../domain/sync/sync_engine.dart';
 import '../../domain/sync/sync_models.dart';
 import '../../domain/sync/sync_protocol.dart';
+import 'lan_discovery.dart';
 import 'sync_peers.dart';
 import 'sync_store.dart';
 
@@ -94,12 +96,17 @@ class SyncServer {
     required this.host,
     required this.peers,
     this.deviceName = 'PC',
+    this.addresses = localAddresses,
   });
 
   final SyncStore store;
   final SyncHost host;
   final SyncPeers peers;
   final String deviceName;
+
+  /// This machine's addresses as reported in every hello (and the default
+  /// pairing hosts); a hub with fixed hosts passes its own.
+  final Future<List<String>> Function() addresses;
 
   /// Asked before a phone gets the long-term key: knowing the code is not
   /// enough (it may have been photographed), the owner must say yes. Null =
@@ -162,7 +169,7 @@ class SyncServer {
     return PairingUri(
       deviceId: await store.deviceId(),
       port: port,
-      hosts: hosts ?? await localAddresses(),
+      hosts: hosts ?? await addresses(),
       secret: secret,
     );
   }
@@ -332,7 +339,11 @@ class SyncServer {
     }
 
     final Map<String, Object?> answer = switch (path) {
-      '/v1/hello' => (await host.hello()).toJson(),
+      // With this machine's current addresses, so a phone follows a PC whose
+      // address changed (a new one from the router, another network).
+      '/v1/hello' => (await host.hello())
+          .withAddresses(await addresses())
+          .toJson(),
       '/v1/pull' => (await host.pull(
         peer.deviceId,
         _intField(request, 'since', min: 0),
@@ -447,18 +458,15 @@ class _BadRequest implements Exception {
   const _BadRequest();
 }
 
-/// This machine's IPv4 addresses, home-network ones first (a Tailscale 100.x
-/// address, if present, comes after them), then the host name.
+/// This machine's addresses for its phones (`rankHubAddresses`): Wi-Fi /
+/// Ethernet first, VPN and 100.x last, virtual switches left out, then
+/// `<host>.local`.
 Future<List<String>> localAddresses() async {
-  final interfaces = await NetworkInterface.list(
-    type: InternetAddressType.IPv4,
-  );
-  final all = [
-    for (final i in interfaces)
-      for (final a in i.addresses)
-        if (!a.isLoopback && !a.isLinkLocal) a.address,
-  ];
-  int rank(String a) => a.startsWith('100.') ? 1 : 0;
-  all.sort((a, b) => rank(a).compareTo(rank(b)));
-  return [...all, Platform.localHostname];
+  String host;
+  try {
+    host = Platform.localHostname;
+  } on Object {
+    host = '';
+  }
+  return rankHubAddresses(await ownInterfaceAddresses(), host);
 }

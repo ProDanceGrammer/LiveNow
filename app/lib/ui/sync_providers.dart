@@ -10,12 +10,14 @@ import '../core/platform_info.dart' show isIOSPlatform;
 import '../core/time_codec.dart';
 import '../data/sync/http_transport.dart';
 import '../data/sync/hub_admin_client.dart';
+import '../data/sync/lan_discovery.dart';
 import '../hub/hub_main.dart' show hubDirectory;
 import '../hub/hub_runner.dart' show kHubLocalPairFile;
 import '../data/sync/sync_backup.dart';
 import '../data/sync/sync_peers.dart';
 import '../data/sync/sync_server.dart';
 import '../data/sync/sync_store.dart';
+import '../domain/sync/hub_addresses.dart';
 import '../domain/sync/sync_crypto.dart';
 import '../domain/sync/sync_engine.dart';
 import '../domain/sync/sync_models.dart';
@@ -165,6 +167,7 @@ final syncTransportFactoryProvider =
         peers: peers,
         server: peer,
         myDeviceId: await store.deviceId(),
+        findHub: findHubOnLan,
       );
     });
 
@@ -528,6 +531,7 @@ class SyncClientController extends Notifier<SyncStatus>
           .tableUpdates()
           .listen((_) => _scheduleSync());
       _periodic = Timer.periodic(periodicSync, (_) {
+        unawaited(_checkNetworkChange());
         if (_skipTicks > 0) {
           _skipTicks--; // backing off while the other device is unreachable
           return;
@@ -548,6 +552,26 @@ class SyncClientController extends Notifier<SyncStatus>
         this.state.phase != SyncPhase.unpaired) {
       unawaited(syncNow());
     }
+  }
+
+  String? _networkSignature;
+
+  /// This device moved to another network (another Wi-Fi, a VPN on or off):
+  /// the back-off of an unreachable hub no longer applies, sync now.
+  Future<void> _checkNetworkChange() async {
+    String signature;
+    try {
+      signature = networkSignature(await ownInterfaceAddresses());
+    } on Object {
+      return;
+    }
+    if (!ref.mounted) return;
+    final before = _networkSignature;
+    _networkSignature = signature;
+    if (before == null || before == signature) return;
+    _offlineStreak = 0;
+    _skipTicks = 0;
+    if (state.phase == SyncPhase.offline) unawaited(syncNow());
   }
 
   void _scheduleSync() {

@@ -11,6 +11,11 @@ import 'hub_runner.dart';
 /// window (nothing is ever drawn, so the runner never shows its window).
 bool isHubMode(List<String> args) => args.contains('--hub');
 
+/// "Address already in use" (Windows 10048, Linux 98, macOS 48): another hub
+/// holds the port.
+bool isAddressInUse(SocketException e) =>
+    const {10048, 98, 48}.contains(e.osError?.errorCode);
+
 String? _option(List<String> args, String name) {
   final i = args.indexOf(name);
   return i >= 0 && i + 1 < args.length ? args[i + 1] : null;
@@ -48,12 +53,19 @@ Future<void> runHub(List<String> args) async {
   final hub = HubRunner(db: db, dir: dir, port: port, deviceName: name);
   try {
     await hub.start();
-  } on SocketException catch (e) {
-    // The port is taken: another hub is already running. A quiet, clean exit
-    // (code 0) so the scheduled task does not treat it as a crash.
-    log.write('cannot listen on $port (${e.message}); exiting');
+  } on SocketException catch (e, st) {
+    if (isAddressInUse(e)) {
+      // The port is taken: another hub is already running. A quiet, clean
+      // exit (code 0) so the scheduled task does not treat it as a crash.
+      log.write('cannot listen on $port (${e.message}); exiting');
+      await db.close();
+      exit(0);
+    }
+    // Another socket error (e.g. at boot): code 1, so the scheduled task
+    // starts the hub again a minute later.
+    log.write('hub failed: $e\n$st');
     await db.close();
-    exit(0);
+    exit(1);
   } on Object catch (e, st) {
     log.write('hub failed: $e\n$st');
     await db.close();

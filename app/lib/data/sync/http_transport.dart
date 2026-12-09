@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import '../../domain/sync/hub_addresses.dart';
 import '../../domain/sync/network_rules.dart';
 import '../../domain/sync/sync_crypto.dart';
 import '../../domain/sync/sync_engine.dart';
@@ -48,6 +49,7 @@ class HttpTransport implements SyncTransport {
     required this.myDeviceId,
     HttpClient? client,
     this.connectTimeout = const Duration(seconds: 3),
+    this.findHub,
   }) : _client = client ?? HttpClient();
 
   final SyncPeers peers;
@@ -58,11 +60,44 @@ class HttpTransport implements SyncTransport {
   final Duration connectTimeout;
   final HttpClient _client;
 
+  /// Searches the local network for machines open on the given port, used
+  /// when none of the stored addresses answer (`findHubOnLan` in the app;
+  /// null = no search, e.g. in tests).
+  final Future<List<String>> Function(int port)? findHub;
+
+  /// The address the last request reached.
+  String? _reached;
+
   void close() => _client.close(force: true);
 
+  /// Also refreshes the stored addresses from the ones the server reports
+  /// (`mergeHubAddresses`), so a PC whose address changed is still found.
   @override
-  Future<SyncHello> hello() async =>
-      SyncHello.fromJson(await _call('/v1/hello', const {}));
+  Future<SyncHello> hello() async {
+    final hello = SyncHello.fromJson(await _call('/v1/hello', const {}));
+    if (hello.addresses.isNotEmpty) {
+      final current = await peers.get(server.deviceId);
+      if (current != null) {
+        final merged = mergeHubAddresses(
+          reached: _reached,
+          reported: hello.addresses,
+          stored: current.addresses,
+        );
+        if (!_sameList(merged, current.addresses)) {
+          await peers.setAddresses(current.deviceId, merged);
+        }
+      }
+    }
+    return hello;
+  }
+
+  static bool _sameList(List<String> a, List<String> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
 
   @override
   Future<SyncPullPage> pull(int sinceSeq, {int limit = 500}) async =>
@@ -164,22 +199,69 @@ class HttpTransport implements SyncTransport {
       counter: counter,
       body: body,
     );
-    final answer = await _post(
-      current.addresses,
-      current.port ?? syncPort,
-      path,
-      env.encode(),
-      onReached: (address) async {
-        if (current.addresses.first != address) {
-          await peers.setAddresses(current.deviceId, [
-            address,
-            ...current.addresses.where((a) => a != address),
-          ]);
+    final port = current.port ?? syncPort;
+    final sealed = env.encode();
+    Future<void> reached(String address) async {
+      _reached = address;
+      if (current.addresses.firstOrNull != address) {
+        await peers.setAddresses(
+          current.deviceId,
+          [address, ...current.addresses.where((a) => a != address)]
+              .take(kMaxPeerAddresses)
+              .toList(),
+        );
+      }
+    }
+
+    String answer;
+    try {
+      answer = await _post(
+        current.addresses,
+        port,
+        path,
+        sealed,
+        onReached: reached,
+      );
+    } on SyncUnreachable catch (e) {
+      // The PC may have a new address (router, another Wi-Fi): look for it on
+      // this network and send the SAME sealed request there. Only the real
+      // hub can open it (its counter is unused), any other machine on the
+      // port fails and is skipped.
+      final find = findHub;
+      if (find == null || !_worthSearching(e.failures)) rethrow;
+      final found = [
+        for (final a in await find(port))
+          if (!current.addresses.contains(a)) a,
+      ];
+      for (final a in found) {
+        try {
+          final text = await _post([a], port, path, sealed);
+          // Only our hub can seal a reply we can open: remember the address
+          // after that, never a stranger's.
+          final reply = await SyncReply.open(current.key, path, counter, text);
+          await reached(a);
+          return reply;
+        } on Object {
+          // Another machine (or another hub) on the port: try the next one;
+          // if none is ours, the original reason is reported.
         }
-      },
-    );
+      }
+      rethrow;
+    }
     return SyncReply.open(current.key, path, counter, answer);
   }
+
+  /// A search is worth it only when nothing answered at all (timeout,
+  /// nothing listening, unknown name). "No route" on iOS means the Local
+  /// Network permission is off, where a search cannot help either.
+  static bool _worthSearching(List<AddressFailure> failures) =>
+      failures.isNotEmpty &&
+      failures.every(
+        (f) =>
+            f.kind == UnreachableKind.timeout ||
+            f.kind == UnreachableKind.refused ||
+            f.kind == UnreachableKind.dns,
+      );
 
   Future<String> _post(
     List<String> addresses,

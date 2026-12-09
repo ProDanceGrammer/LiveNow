@@ -100,6 +100,7 @@ class HubRunner {
       host: SyncHost(store, kSyncWireVersion),
       peers: peers,
       deviceName: deviceName,
+      addresses: hosts ?? localAddresses,
     );
     photos = AiPhotoStore(
       Directory('${dir.path}${Platform.pathSeparator}ai_photos'),
