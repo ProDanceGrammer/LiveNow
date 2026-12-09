@@ -615,16 +615,18 @@ class AiChatService {
   Future<String> confirmDraft(
     String draftMessageId, {
     List<LineEdit> edits = const [],
-  }) => _decide(draftMessageId, true, edits);
+    List<AddedLine> added = const [],
+  }) => _decide(draftMessageId, true, edits, added);
 
   /// The user taps Reject: the hub drops the draft and writes nothing.
   Future<String> rejectDraft(String draftMessageId) =>
-      _decide(draftMessageId, false, const []);
+      _decide(draftMessageId, false, const [], const []);
 
   Future<String> _decide(
     String draftMessageId,
     bool confirm,
     List<LineEdit> edits,
+    List<AddedLine> added,
   ) {
     return db.transaction(() async {
       final draft = await (db.select(
@@ -647,6 +649,7 @@ class AiChatService {
             draftMessageId: draftMessageId,
             confirm: confirm,
             edits: edits,
+            added: added,
           ).toJson(),
         ),
       );

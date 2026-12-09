@@ -126,6 +126,26 @@ void main() {
     await unmount(tester);
   });
 
+  testWidgets('rows sit right of their action header; "Add transaction" opens '
+      'a new transaction linked to that action', (tester) async {
+    await pump(tester);
+    // The tile's card starts right of the action header's chevron column.
+    final header = tester
+        .getTopLeft(find.textContaining('Market run (1)'))
+        .dx;
+    final tileLeft = tester.getTopLeft(find.byKey(ValueKey('budget-tx-$txA'))).dx;
+    expect(tileLeft, greaterThan(header - 32));
+    expect(tileLeft, greaterThan(28)); // not at the list's own margin any more
+
+    await tester.tap(find.byKey(ValueKey('budget-tx-action-add-$actionA')));
+    await settle(tester);
+    expect(find.text('New transaction'), findsOneWidget);
+    // Linked: the action's date line replaces the date picker.
+    expect(find.byKey(const ValueKey('tx-action-date')), findsOneWidget);
+    expect(find.textContaining('Market run'), findsWidgets);
+    await unmount(tester);
+  });
+
   testWidgets('a group\'s Main sum sits in the tiles\' Main column', (
     tester,
   ) async {

@@ -18,6 +18,7 @@ import 'ai_line_editor.dart';
 import 'ai_message_widgets.dart';
 import 'ai_statement_card.dart';
 import 'app_toast.dart';
+import '../dialog_stack.dart';
 
 String _fmt(double? v) {
   if (v == null) return '-';
@@ -103,6 +104,7 @@ class _AiDraftCardState extends ConsumerState<AiDraftCard> {
         await service.confirmDraft(
           widget.message.id,
           edits: _edits.values.toList(),
+          added: ref.read(aiDraftEditsProvider(widget.message.id)).added,
         );
       } else {
         await service.rejectDraft(widget.message.id);
@@ -133,6 +135,67 @@ class _AiDraftCardState extends ConsumerState<AiDraftCard> {
       quantity: quantity ?? p?.quantity,
       unitPrice: unitPrice ?? p?.unitPrice,
       unit: unit ?? p?.unit,
+      misread: p?.misread ?? false,
+    );
+  }
+
+  /// The OCR misread this line: it is dropped on Confirm and the printed total
+  /// stays what it is.
+  void _delete(DraftLine line) {
+    final p = _edits[line.index];
+    _store.setEdit(
+      line.index,
+      LineEdit(
+        index: line.index,
+        categoryId: p?.categoryId,
+        newName: p?.newName,
+        quantity: p?.quantity,
+        unitPrice: p?.unitPrice,
+        unit: p?.unit,
+        misread: true,
+      ),
+    );
+  }
+
+  void _undoDelete(DraftLine line) {
+    final p = _edits[line.index];
+    if (p == null) return;
+    final plain = p.categoryId == null &&
+        p.newName == null &&
+        p.quantity == null &&
+        p.unitPrice == null &&
+        p.unit == null;
+    _store.setEdit(
+      line.index,
+      plain
+          ? null
+          : LineEdit(
+              index: p.index,
+              categoryId: p.categoryId,
+              newName: p.newName,
+              quantity: p.quantity,
+              unitPrice: p.unitPrice,
+              unit: p.unit,
+            ),
+    );
+  }
+
+  Future<void> _addLine(String currency) async {
+    final r = await showStackedDialog<_AddedLineResult>(
+      context: context,
+      builder: (_) => _AddLineDialog(currency: currency),
+    );
+    if (r == null || !mounted) return;
+    _store.addLine(
+      AddedLine(
+        name: r.name,
+        amount: r.amount,
+        categoryId: r.category?.id,
+        newName: r.category?.newName,
+      ),
+      r.category == null
+          ? null
+          : (r.category!.newName == null ? r.category!.name : '${r.category!.newName} (new)'),
     );
   }
 
@@ -242,7 +305,19 @@ class _AiDraftCardState extends ConsumerState<AiDraftCard> {
     final decided =
         widget.decision != null || draft.userConfirmed || draft.confirmed;
     final shown = [for (final l in draft.lines) if (!l.skipped) l];
+    final added = editState.added;
+    final deleted = [for (final l in shown) if (edits[l.index]?.misread == true) l];
+    final canEdit = !decided;
     final sum = draft.sum;
+    // Deleting a misread line or adding one changes the lines' sum on this
+    // device only: the printed total (and the hub's text) stay as they are.
+    final localSum = sum == null || (deleted.isEmpty && added.isEmpty)
+        ? null
+        : <double>[
+            for (final l in shown)
+              if (edits[l.index]?.misread != true) l.amount,
+            for (final a in added) a.amount,
+          ].fold<double>(0, (x, y) => x + y);
     final head = [
       if ((draft.merchant ?? '').isNotEmpty) draft.merchant!,
       _day(draft.at),
@@ -278,7 +353,16 @@ class _AiDraftCardState extends ConsumerState<AiDraftCard> {
             ),
           const SizedBox(height: 6),
           for (final l in shown)
-            _LineRow(
+            if (edits[l.index]?.misread == true)
+              _RemovedRow(
+                key: ValueKey(_key('ai-draft-undo-row-${l.index}')),
+                undoKey: ValueKey(_key('ai-draft-line-undo-${l.index}')),
+                name: l.displayName,
+                enabled: canEdit,
+                onUndo: () => _undoDelete(l),
+              )
+            else
+              _LineRow(
               key: ValueKey(_key('ai-draft-line-${l.index}')),
               keyOf: _key,
               line: l,
@@ -290,8 +374,43 @@ class _AiDraftCardState extends ConsumerState<AiDraftCard> {
               onQuantity: (v) => _setQuantity(l, v),
               onPrice: (v) => _setPrice(l, v),
               onUnit: () => _toggleUnit(l),
+              onDelete: canEdit && !l.committed ? () => _delete(l) : null,
             ),
-          if (sum != null)
+          for (var n = 0; n < added.length; n++)
+            _AddedRow(
+              key: ValueKey(_key('ai-draft-added-$n')),
+              deleteKey: ValueKey(_key('ai-draft-added-delete-$n')),
+              line: added[n],
+              categoryName: editState.addedCategoryNames[n],
+              enabled: canEdit,
+              onDelete: () => _store.removeAdded(n),
+            ),
+          if (canEdit)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                key: ValueKey(_key('ai-draft-add-line')),
+                onPressed: _busy ? null : () => _addLine(draft.currency),
+                icon: const Icon(Icons.add, size: 18),
+                label: const Text('Add line'),
+              ),
+            ),
+          if (localSum != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(
+                key: ValueKey(_key('ai-draft-sum')),
+                sum!.expected == null
+                    ? 'Lines ${_fmt(localSum)} ${draft.currency}'
+                    : 'Lines ${_fmt(localSum)} of ${_fmt(sum.expected)} ${draft.currency}',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: sum.expected != null && (localSum - sum.expected!).abs() >= 0.015
+                      ? theme.colorScheme.error
+                      : null,
+                ),
+              ),
+            )
+          else if (sum != null)
             Padding(
               padding: const EdgeInsets.only(top: 6),
               child: Text(
@@ -484,8 +603,10 @@ class _LineRow extends StatelessWidget {
     required this.onQuantity,
     required this.onPrice,
     required this.onUnit,
+    this.onDelete,
   });
 
+  final VoidCallback? onDelete;
   final String Function(String) keyOf;
   final DraftLine line;
   final LineEdit? edit;
@@ -511,10 +632,25 @@ class _LineRow extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          InkWell(
-            key: ValueKey(keyOf('ai-line-name-$i')),
-            onTap: enabled ? onName : null,
-            child: Text(line.displayName, style: theme.textTheme.bodyMedium),
+          Row(
+            children: [
+              Expanded(
+                child: InkWell(
+                  key: ValueKey(keyOf('ai-line-name-$i')),
+                  onTap: enabled ? onName : null,
+                  child: Text(line.displayName, style: theme.textTheme.bodyMedium),
+                ),
+              ),
+              if (onDelete != null)
+                IconButton(
+                  key: ValueKey(keyOf('ai-draft-line-delete-$i')),
+                  tooltip: 'Remove this line (misread)',
+                  visualDensity: VisualDensity.compact,
+                  iconSize: 18,
+                  icon: const Icon(Icons.delete_outline),
+                  onPressed: onDelete,
+                ),
+            ],
           ),
           if (line.uaName != null && line.uaName != line.name)
             Text(
@@ -741,6 +877,203 @@ class _Badge extends StatelessWidget {
         text,
         style: TextStyle(fontSize: 11, color: cs.onSecondaryContainer),
       ),
+    );
+  }
+}
+
+/// A line the user removed as misread: a compact row with Undo.
+class _RemovedRow extends StatelessWidget {
+  const _RemovedRow({
+    super.key,
+    required this.undoKey,
+    required this.name,
+    required this.enabled,
+    required this.onUndo,
+  });
+
+  final Key undoKey;
+  final String name;
+  final bool enabled;
+  final VoidCallback onUndo;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              'Removed: $name',
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+                decoration: TextDecoration.lineThrough,
+              ),
+            ),
+          ),
+          TextButton(
+            key: undoKey,
+            style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+            onPressed: enabled ? onUndo : null,
+            child: const Text('Undo'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// A line the user added (missed by the OCR), with its own delete.
+class _AddedRow extends StatelessWidget {
+  const _AddedRow({
+    super.key,
+    required this.deleteKey,
+    required this.line,
+    required this.categoryName,
+    required this.enabled,
+    required this.onDelete,
+  });
+
+  final Key deleteKey;
+  final AddedLine line;
+  final String? categoryName;
+  final bool enabled;
+  final VoidCallback onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(line.name, style: theme.textTheme.bodyMedium),
+                Wrap(
+                  spacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    _Cell(text: categoryName ?? '?', missing: categoryName == null, onTap: null),
+                    Text('= ${_fmt(line.amount)}', style: theme.textTheme.bodyMedium),
+                    const _Badge('added'),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          if (enabled)
+            IconButton(
+              key: deleteKey,
+              tooltip: 'Remove this line',
+              visualDensity: VisualDensity.compact,
+              iconSize: 18,
+              icon: const Icon(Icons.delete_outline),
+              onPressed: onDelete,
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+typedef _AddedLineResult = ({String name, double amount, AiCategoryChoice? category});
+
+/// Name, amount and (optional) category of a line the OCR missed.
+class _AddLineDialog extends StatefulWidget {
+  const _AddLineDialog({required this.currency});
+
+  final String currency;
+
+  @override
+  State<_AddLineDialog> createState() => _AddLineDialogState();
+}
+
+class _AddLineDialogState extends State<_AddLineDialog> {
+  final _name = TextEditingController();
+  final _amount = TextEditingController();
+  AiCategoryChoice? _category;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _amount.dispose();
+    super.dispose();
+  }
+
+  double? get _value => double.tryParse(_amount.text.trim().replaceAll(',', '.'));
+  bool get _valid {
+    final v = _value;
+    return _name.text.trim().isNotEmpty && v != null && v.isFinite && v > 0;
+  }
+
+  Future<void> _pickCategory() async {
+    final r = await showAiCategoryChooser(
+      context,
+      line: DraftLine(
+        index: kAddedLineBase,
+        raw: _name.text.trim(),
+        name: _name.text.trim(),
+        amount: _value ?? 0,
+      ),
+    );
+    if (r != null && mounted) setState(() => _category = r);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = _category;
+    return AlertDialog(
+      title: const Text('Add line'),
+      content: SizedBox(
+        width: 320,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(
+              key: const ValueKey('ai-add-line-name'),
+              controller: _name,
+              maxLength: AddedLine.maxNameLength,
+              decoration: const InputDecoration(labelText: 'Name', counterText: ''),
+              onChanged: (_) => setState(() {}),
+            ),
+            TextField(
+              key: const ValueKey('ai-add-line-amount'),
+              controller: _amount,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[0-9.,]'))],
+              decoration: InputDecoration(labelText: 'Amount (${widget.currency})'),
+              onChanged: (_) => setState(() {}),
+            ),
+            const SizedBox(height: 8),
+            _Cell(
+              key: const ValueKey('ai-add-line-category'),
+              text: c == null ? 'Category' : (c.newName == null ? c.name : '${c.newName} (new)'),
+              missing: c == null,
+              icon: Icons.arrow_drop_down,
+              onTap: _pickCategory,
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        FilledButton(
+          key: const ValueKey('ai-add-line-ok'),
+          onPressed: _valid
+              ? () => Navigator.pop<_AddedLineResult>(
+                  context,
+                  (name: _name.text.trim(), amount: _value!, category: _category),
+                )
+              : null,
+          child: const Text('Add'),
+        ),
+      ],
     );
   }
 }

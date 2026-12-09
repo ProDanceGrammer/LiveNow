@@ -6,6 +6,11 @@
 /// Plain JSON, tolerant parsing (an older app reads what it knows).
 library;
 
+/// Lines the user ADDED by hand get index `kAddedLineBase + n` (n = position in
+/// `overrides['added']`); parsed receipt lines use 0..n-1, so they never collide
+/// and no code may index `parsed.lines` with an index >= this.
+const kAddedLineBase = 10000;
+
 /// Line flag: the category is the model's suggestion (the user has not seen it).
 const kFlagSuggested = 'suggested';
 

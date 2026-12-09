@@ -3,7 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../data/database.dart';
 import '../domain/ai/ai_batch_service.dart';
 import '../domain/ai/ai_chat_service.dart';
-import '../domain/ai/ai_protocol.dart' show LineEdit;
+import '../domain/ai/ai_protocol.dart' show AddedLine, LineEdit;
 import '../domain/ai/ai_settings_store.dart';
 import 'providers.dart';
 
@@ -65,10 +65,17 @@ class AiDraftEditsState {
   const AiDraftEditsState({
     this.edits = const {},
     this.categoryNames = const {},
+    this.added = const [],
+    this.addedCategoryNames = const [],
   });
 
   final Map<int, LineEdit> edits;
   final Map<int, String> categoryNames;
+
+  /// Lines the user added by hand, and the label of each one's category
+  /// (parallel lists).
+  final List<AddedLine> added;
+  final List<String?> addedCategoryNames;
 }
 
 /// Edits live HERE, keyed by the draft message id (not in the card's State), so
@@ -90,6 +97,43 @@ class AiDraftEditsNotifier extends Notifier<AiDraftEditsState> {
     state = AiDraftEditsState(
       edits: {...state.edits, ...edits},
       categoryNames: {...state.categoryNames, ...categoryNames},
+      added: state.added,
+      addedCategoryNames: state.addedCategoryNames,
+    );
+  }
+
+  /// Replaces the edit of line [index]; null removes it.
+  void setEdit(int index, LineEdit? edit) {
+    final edits = {...state.edits};
+    if (edit == null) {
+      edits.remove(index);
+    } else {
+      edits[index] = edit;
+    }
+    state = AiDraftEditsState(
+      edits: edits,
+      categoryNames: state.categoryNames,
+      added: state.added,
+      addedCategoryNames: state.addedCategoryNames,
+    );
+  }
+
+  void addLine(AddedLine line, String? categoryName) {
+    state = AiDraftEditsState(
+      edits: state.edits,
+      categoryNames: state.categoryNames,
+      added: [...state.added, line],
+      addedCategoryNames: [...state.addedCategoryNames, categoryName],
+    );
+  }
+
+  void removeAdded(int n) {
+    if (n < 0 || n >= state.added.length) return;
+    state = AiDraftEditsState(
+      edits: state.edits,
+      categoryNames: state.categoryNames,
+      added: [...state.added]..removeAt(n),
+      addedCategoryNames: [...state.addedCategoryNames]..removeAt(n),
     );
   }
 

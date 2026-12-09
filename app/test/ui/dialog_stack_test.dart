@@ -79,6 +79,21 @@ void main() {
     expect(dimmingBarriers(tester), 1);
   });
 
+  testWidgets('a dialog opened right after closing the only one still dims '
+      '(Duplicate pops and opens the copy at once)', (tester) async {
+    await pumpHost(tester);
+    await open(tester, 'A');
+    Navigator.of(ctx).pop();
+    showStackedDialog<void>(
+      context: ctx,
+      builder: (_) => const AlertDialog(content: Text('copy')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('copy'), findsOneWidget);
+    expect(dimmingBarriers(tester), 1);
+    expect(openStackedDialogCount, 1);
+  });
+
   testWidgets('transparent upper barrier still blocks taps below', (
     tester,
   ) async {

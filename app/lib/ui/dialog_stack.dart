@@ -5,16 +5,25 @@ import 'package:flutter/material.dart';
 import '../core/error_log.dart';
 import 'dialog_back.dart';
 
-/// Number of dialogs opened through [showStackedDialog] that are still open.
-int _openDialogs = 0;
+/// One dialog opened through [showStackedDialog] whose future has not
+/// completed yet; [route] is known once it has built.
+class _OpenDialog {
+  ModalRoute<Object?>? route;
+
+  /// False as soon as the dialog is popped (still animating out), so a dialog
+  /// opened right after a pop is the bottom-most one again and keeps the veil.
+  bool get open => route?.isActive ?? true;
+}
+
+final List<_OpenDialog> _openDialogs = [];
 
 /// Visible for tests: how many stacked dialogs are currently open.
-int get openStackedDialogCount => _openDialogs;
+int get openStackedDialogCount => _openDialogs.length;
 
 /// Visible for tests: forget dialogs whose futures never completed because
 /// the widget tree was torn down mid-test.
 void resetStackedDialogsForTest() {
-  _openDialogs = 0;
+  _openDialogs.clear();
   _saveHooks.clear();
   setDialogBackHandler(false);
 }
@@ -61,28 +70,45 @@ Future<T?> showStackedDialog<T>({
   bool barrierDismissible = true,
   bool useRootNavigator = true,
 }) {
-  final isFirst = _openDialogs == 0;
-  _openDialogs++;
+  // Bottom-most = no other stacked dialog is still open. One that was just
+  // popped (e.g. Duplicate closes the dialog and opens the copy at once) no
+  // longer counts, although its future completes only after its animation.
+  final isFirst = !_openDialogs.any((d) => d.open);
+  final entry = _OpenDialog();
+  _openDialogs.add(entry);
   setDialogBackHandler(true);
+  Widget tracked(BuildContext ctx, WidgetBuilder inner) {
+    entry.route ??= ModalRoute.of(ctx);
+    return inner(ctx);
+  }
+
+  void close() {
+    _openDialogs.remove(entry);
+    if (_openDialogs.isEmpty) setDialogBackHandler(false);
+  }
+
   try {
     return showDialog<T>(
       context: context,
       builder: isFirst
-          ? (ctx) => Stack(
-              fit: StackFit.expand,
-              children: [
-                Positioned.fill(
-                  child: IgnorePointer(
-                    child: BackdropFilter(
-                      filter: ImageFilter.blur(sigmaX: 4, sigmaY: 4),
-                      child: const SizedBox.expand(),
+          ? (ctx) => tracked(
+              ctx,
+              (c) => Stack(
+                fit: StackFit.expand,
+                children: [
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: BackdropFilter(
+                        filter: ImageFilter.blur(sigmaX: 4, sigmaY: 4),
+                        child: const SizedBox.expand(),
+                      ),
                     ),
                   ),
-                ),
-                builder(ctx),
-              ],
+                  builder(c),
+                ],
+              ),
             )
-          : builder,
+          : (ctx) => tracked(ctx, builder),
       barrierDismissible: barrierDismissible,
       useRootNavigator: useRootNavigator,
       // A soft navy veil instead of the default black one, so the frosted
@@ -92,13 +118,9 @@ Future<T?> showStackedDialog<T>({
           : Theme.of(context).brightness == Brightness.dark
           ? const Color(0x73050A18)
           : const Color(0x401E293B),
-    ).whenComplete(() {
-      if (_openDialogs > 0) _openDialogs--;
-      if (_openDialogs == 0) setDialogBackHandler(false);
-    });
+    ).whenComplete(close);
   } catch (_) {
-    _openDialogs--;
-    if (_openDialogs == 0) setDialogBackHandler(false);
+    close();
     rethrow;
   }
 }

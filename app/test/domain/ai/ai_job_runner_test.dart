@@ -10,6 +10,7 @@ import 'package:livenow/domain/ai/ai_job_runner.dart' show kModelProcessingLimit
 import 'package:livenow/data/ai/receipt_extractors.dart';
 import 'package:livenow/data/database.dart' show BudgetCategory;
 import 'package:livenow/domain/ai/ai_batch_service.dart';
+import 'package:livenow/domain/ai/ai_draft.dart' show kAddedLineBase;
 import 'package:livenow/domain/ai/ai_protocol.dart';
 import 'package:livenow/domain/ai/extracted_receipt.dart';
 import 'package:livenow/domain/ai/job_progress.dart';
@@ -752,6 +753,78 @@ void main() {
       final old = LineEdit.fromJson({'i': 1, 'category_id': 'c', 'quantity': 1, 'unit_price': 2});
       expect(old.unit, isNull);
       expect(old.newName, isNull);
+    });
+
+    test('a misread delete drops the extra line, keeps the printed total, commits the rest', () async {
+      await env.init();
+      await bazaarAction();
+      // OCR invented a 6th line: the lines overshoot the printed 391.50.
+      final jobId = await env.sendReceipt(
+        receiptOf([...e1Lines(), rl('MISIR CİPSİ 200G', 10.00)], total: 391.50),
+      );
+      await env.drain();
+      var d = await env.draft(jobId);
+      expect(d.sum['ok'], isFalse);
+      await env.chat.confirmDraft(d.messageId, edits: const [LineEdit(index: 5, misread: true)]);
+      await env.drain();
+      expect((await env.job(jobId)).state, AiJobState.done);
+      d = await env.draft(jobId);
+      expect(d.sum['ok'], isTrue);
+      expect(d.sum['expected'], closeTo(391.5, 1e-9), reason: 'printed total unchanged');
+      expect(d.lines[5]['skipped'], isTrue);
+      expect(d.lines.where((l) => l['committed'] == true).length, 5);
+      expect((await env.transactions()).length, 5);
+    });
+
+    test('an added line closes a missing-amount gap, gets a derived tx id, a re-run adds no duplicate', () async {
+      await env.init();
+      await bazaarAction();
+      final jobId = await env.sendReceipt(receiptOf(e1Lines().take(4).toList(), total: 391.50));
+      await env.drain();
+      var d = await env.draft(jobId);
+      expect(d.sum['ok'], isFalse);
+      await env.chat.confirmDraft(
+        d.messageId,
+        added: [AddedLine(name: 'MISIR CİPSİ 200G', amount: 52, categoryId: env.snacks)],
+      );
+      await env.drain();
+      expect((await env.job(jobId)).state, AiJobState.done);
+      d = await env.draft(jobId);
+      expect(d.sum['ok'], isTrue);
+      final txs = await env.transactions();
+      expect(txs.length, 5);
+      expect(txs.map((t) => t.id), contains(deriveId(jobId, 'tx', kAddedLineBase)));
+      await env.drain();
+      expect((await env.transactions()).length, 5);
+    });
+
+    test('AddedLine / misread JSON: shapes, caps and malformed entries', () async {
+      await env.init();
+      expect(const LineEdit(index: 1).toJson().containsKey('misread'), isFalse);
+      expect(const LineEdit(index: 1, misread: true).toJson()['misread'], isTrue);
+      expect(LineEdit.fromJson(const LineEdit(index: 1, misread: true).toJson()).misread, isTrue);
+      expect(const ConfirmDecision(draftMessageId: 'd', confirm: true).toJson().containsKey('added'), isFalse);
+      final dec = ConfirmDecision(
+        draftMessageId: 'd',
+        confirm: true,
+        added: [const AddedLine(name: 'X', amount: 5.5, categoryId: 'c', newName: 'N')],
+      );
+      final back = ConfirmDecision.fromJson(dec.toJson());
+      expect(back.added.single.name, 'X');
+      expect(back.added.single.amount, 5.5);
+      expect(back.added.single.categoryId, 'c');
+      expect(back.added.single.newName, 'N');
+      final tolerant = AddedLine.listFromJson([
+        {'name': '  ok  ', 'amount': 1},
+        {'name': '', 'amount': 1},
+        {'name': 'neg', 'amount': -1},
+        {'name': 'nan', 'amount': double.nan},
+        {'name': 'str', 'amount': '3'},
+        {'name': 'x' * 201, 'amount': 1},
+        'junk',
+      ]);
+      expect(tolerant.map((a) => a.name), ['ok']);
+      expect(AddedLine.listFromJson([for (var i = 0; i < 80; i++) {'name': 'n$i', 'amount': 1}]).length, 50);
     });
 
     test('Reject writes nothing and finishes the job', () async {

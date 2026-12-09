@@ -1,3 +1,4 @@
+import 'action_picker_date_chip.dart';
 import 'app_search_field.dart';
 import 'dart:convert';
 import 'dart:math' as math;
@@ -7,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../data/database.dart' show ActionTemplate;
 import '../../data/queries.dart' show ActionListItem;
+import '../../domain/date_range_filter.dart';
 import '../../domain/name_sort.dart' show compareIgnoringEmoji;
 import '../dialog_stack.dart';
 import '../providers.dart';
@@ -81,6 +83,7 @@ class ActionPickerDialog extends ConsumerStatefulWidget {
 
 class _ActionPickerDialogState extends ConsumerState<ActionPickerDialog> {
   String _query = '';
+  DateRangeFilter _range = const DateRangeFilter();
 
   Widget? _scheduleText(ActionListItem a) {
     final text = formatShortSchedule(a.startAt, a.endAt, isAllDay: a.isAllDay);
@@ -98,9 +101,20 @@ class _ActionPickerDialogState extends ConsumerState<ActionPickerDialog> {
         height: 400,
         child: Column(
           children: [
-            AppSearchField(
-              decoration: const InputDecoration(labelText: 'Search'),
-              onChanged: (v) => setState(() => _query = v.toLowerCase()),
+            Row(
+              children: [
+                Expanded(
+                  child: AppSearchField(
+                    decoration: const InputDecoration(labelText: 'Search'),
+                    onChanged: (v) => setState(() => _query = v.toLowerCase()),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                ActionPickerDateChip(
+                  value: _range,
+                  onChanged: (r) => setState(() => _range = r),
+                ),
+              ],
             ),
             if (widget.allowCreate) ...[
               ListTile(
@@ -123,11 +137,16 @@ class _ActionPickerDialogState extends ConsumerState<ActionPickerDialog> {
             Expanded(
               child: actionsAsync.when(
                 data: (items) {
+                  // Resolve a quick date ONCE for this pass.
+                  final range = _range.resolved();
                   final filtered = pickerOrder(
                     [
                       for (final a in items)
                         if (!widget.excludeIds.contains(a.id) &&
-                            a.name.toLowerCase().contains(_query))
+                            a.name.toLowerCase().contains(_query) &&
+                            (!range.active ||
+                                (a.startAt != null &&
+                                    range.contains(a.startAt!))))
                           a,
                     ],
                     searching: _query.trim().isNotEmpty,

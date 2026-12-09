@@ -45,6 +45,14 @@ class BudgetSettings {
   final bool showUrgency;
 }
 
+/// The transactions a category's account change moved, as they were before
+/// ([BudgetService.undoAccountMove]).
+class AccountMoveUndo {
+  const AccountMoveUndo(this.before);
+  final List<BudgetTransaction> before;
+  int get count => before.length;
+}
+
 /// Everything [BudgetService.deleteCategory] changed, for undo.
 class CategoryDeleteUndo {
   const CategoryDeleteUndo({
@@ -326,7 +334,18 @@ class BudgetService {
   /// Creates or updates a category. Throws [BudgetCycleException] for a parent
   /// or percent loop and [BudgetGroupException] when the chosen parent still
   /// holds transactions of its own (move them first: [moveTransactions]).
-  Future<String> saveCategory(CategoryInput input) {
+  /// A changed counting / interactional account also moves the category's
+  /// transactions to it (see [saveCategoryMovingTransactions]).
+  Future<String> saveCategory(CategoryInput input) =>
+      saveCategoryMovingTransactions(input).then((r) => r.id);
+
+  /// [saveCategory], also saying which transactions followed a changed
+  /// account: each one whose stored counting / interactional account differs
+  /// from the category's new one gets the new account and, for that side, the
+  /// rate [defaultRate] picks for its date. [AccountMoveUndo] restores them.
+  Future<({String id, AccountMoveUndo? moved})> saveCategoryMovingTransactions(
+    CategoryInput input,
+  ) {
     checkNumberOrNull(input.price, 'price');
     checkNumberOrNull(input.percent, 'percent');
     checkNumberOrNull(input.frequencyMonths, 'frequency');
@@ -414,8 +433,135 @@ class BudgetService {
           throw const MissingRowException('That category no longer exists.');
         }
       }
-      return id;
+      final moved = input.id == null
+          ? null
+          : await _followCategoryAccounts(
+              id,
+              accountCountId: input.accountCountId,
+              accountUseId: input.accountUseId,
+            );
+      return (id: id, moved: moved);
     });
+  }
+
+  /// Moves the transactions of [categoryId] whose stored accounts differ from
+  /// [accountCountId] / [accountUseId] onto them, re-picking the moved side's
+  /// rate for each transaction's date. Null when nothing moved.
+  Future<AccountMoveUndo?> _followCategoryAccounts(
+    String categoryId, {
+    required String? accountCountId,
+    required String? accountUseId,
+  }) async {
+    final rows = await (db.select(
+      db.budgetTransactionsTable,
+    )..where((t) => t.categoryId.equals(categoryId))).get();
+    final before = <BudgetTransaction>[];
+    for (final row in rows) {
+      final countMoved = row.accountCountId != accountCountId;
+      final useMoved = row.accountUseId != accountUseId;
+      if (!countMoved && !useMoved) continue;
+      final at = await _effectiveDate(row.actionId, row.occurredAt);
+      before.add(row);
+      await (db.update(
+        db.budgetTransactionsTable,
+      )..where((t) => t.id.equals(row.id))).write(
+        BudgetTransactionsTableCompanion(
+          accountCountId: countMoved ? Value(accountCountId) : const Value.absent(),
+          rateCount: countMoved
+              ? Value(await defaultRate(accountCountId, at, excludeTxId: row.id))
+              : const Value.absent(),
+          accountUseId: useMoved ? Value(accountUseId) : const Value.absent(),
+          rateInteract: useMoved
+              ? Value(await defaultRate(accountUseId, at, excludeTxId: row.id))
+              : const Value.absent(),
+          updatedAt: Value(dateTimeToDb(DateTime.now())!),
+        ),
+      );
+    }
+    return before.isEmpty ? null : AccountMoveUndo(before);
+  }
+
+  /// Puts the moved transactions back exactly as they were (accounts, rates).
+  Future<void> undoAccountMove(AccountMoveUndo undo) => db.transaction(() async {
+    for (final row in undo.before) {
+      await (db.update(
+        db.budgetTransactionsTable,
+      )..where((t) => t.id.equals(row.id))).write(
+        BudgetTransactionsTableCompanion(
+          accountCountId: Value(row.accountCountId),
+          rateCount: Value(row.rateCount),
+          accountUseId: Value(row.accountUseId),
+          rateInteract: Value(row.rateInteract),
+          updatedAt: Value(dateTimeToDb(DateTime.now())!),
+        ),
+      );
+    }
+  });
+
+  /// A transaction's date: its action's start when it has one, else its own.
+  Future<DateTime?> _effectiveDate(String? actionId, String? occurredAt) async {
+    if (actionId != null) {
+      final r = await db
+          .customSelect(
+            'SELECT start_at FROM actions WHERE id = ?',
+            variables: [Variable.withString(actionId)],
+          )
+          .getSingleOrNull();
+      final start = dateTimeFromDb(r?.readNullable<String>('start_at'));
+      if (start != null) return start;
+    }
+    return dateTimeFromDb(occurredAt);
+  }
+
+  /// The rate a transaction of account [accountId] dated [at] gets when none
+  /// is typed. A transaction dated after every other one of that account (the
+  /// usual "now") takes the account's current rate; a back-dated one takes the
+  /// rate of the newest transaction of that account dated at or before it
+  /// (the account in either role; same moment = e.g. the same action), else
+  /// the current rate. [excludeTxId] = the transaction being written.
+  Future<double?> defaultRate(
+    String? accountId,
+    DateTime? at, {
+    String? excludeTxId,
+  }) async {
+    if (accountId == null) return null;
+    final account = await (db.select(
+      db.budgetAccountsTable,
+    )..where((t) => t.id.equals(accountId))).getSingleOrNull();
+    final current = account?.rateToBase;
+    if (at == null) return current;
+    final when = dateTimeToDb(at.toUtc())!;
+    const uses =
+        '((t.account_count_id = ?1 AND t.rate_count > 0) OR '
+        '(t.account_use_id = ?1 AND t.rate_interact > 0)) AND t.id <> ?2';
+    const date = 'COALESCE(a.start_at, t.occurred_at)';
+    final vars = [
+      Variable.withString(accountId),
+      Variable.withString(excludeTxId ?? ''),
+      Variable.withString(when),
+    ];
+    final newer = await db
+        .customSelect(
+          'SELECT 1 FROM budget_transactions t '
+          'LEFT JOIN actions a ON a.id = t.action_id '
+          'WHERE $uses AND $date > ?3 LIMIT 1',
+          variables: vars,
+        )
+        .getSingleOrNull();
+    if (newer == null) return current;
+    final earlier = await db
+        .customSelect(
+          'SELECT CASE WHEN t.account_count_id = ?1 AND t.rate_count > 0 '
+          'THEN t.rate_count ELSE t.rate_interact END AS r '
+          'FROM budget_transactions t '
+          'LEFT JOIN actions a ON a.id = t.action_id '
+          // `<=`: one at the same moment (e.g. on the same action) counts.
+          'WHERE $uses AND $date <= ?3 '
+          'ORDER BY $date DESC, t.created_at DESC LIMIT 1',
+          variables: vars,
+        )
+        .getSingleOrNull();
+    return earlier?.read<double>('r') ?? current;
   }
 
   /// Puts category [id] under [parentId] (null = top level) leaving everything
@@ -564,6 +710,8 @@ class BudgetService {
         typedCount: typedCount,
         typedInteract: typedInteract,
         updateAccountRate: updateAccountRate,
+        at: await _effectiveDate(actionId, dateTimeToDb(date ?? now)),
+        excludeTxId: newTxId,
       );
       await db
           .into(db.budgetTransactionsTable)
@@ -630,31 +778,48 @@ class BudgetService {
       final newCategoryId = categoryId ?? row.categoryId;
       final categoryChanged =
           categoryId != null && categoryId != row.categoryId;
+      // The category's account may have changed since this row was written:
+      // the row follows it (with that side's rate re-picked).
+      final category = newCategoryId == null
+          ? null
+          : await (db.select(
+              db.budgetCategoriesTable,
+            )..where((t) => t.id.equals(newCategoryId))).getSingleOrNull();
+      final countMoved =
+          categoryChanged ||
+          (category != null && category.accountCountId != row.accountCountId);
+      final useMoved =
+          categoryChanged ||
+          (category != null && category.accountUseId != row.accountUseId);
       if (newCategoryId != null &&
-          (categoryChanged ||
+          (countMoved ||
+              useMoved ||
               unitPrice != null ||
               rateCount != null ||
               rateInteract != null)) {
-        final category = await _leafCategory(newCategoryId);
+        final leaf = await _leafCategory(newCategoryId);
         final snap = await _snapshot(
-          category,
+          leaf,
           unitPrice: unitPrice ?? (categoryChanged ? null : row.unitPrice),
           // Only typed rates move the account; carried-over ones must not.
           typedCount: rateCount,
           typedInteract: rateInteract,
-          keepCount: categoryChanged ? null : row.rateCount,
-          keepInteract: categoryChanged ? null : row.rateInteract,
+          keepCount: countMoved ? null : row.rateCount,
+          keepInteract: useMoved ? null : row.rateInteract,
           updateAccountRate: updateAccountRate,
+          at: await _effectiveDate(
+            actionId.present ? actionId.value : row.actionId,
+            date == null ? row.occurredAt : dateTimeToDb(date),
+          ),
+          excludeTxId: id,
         );
         companion = companion.copyWith(
           categoryId: Value(newCategoryId),
           unitPrice: Value(snap.unitPrice),
-          isIncome: categoryChanged ? Value(category.isIncome) : null,
+          isIncome: categoryChanged ? Value(leaf.isIncome) : null,
           isAmount: Value(snap.isAmount),
-          accountCountId: categoryChanged
-              ? Value(category.accountCountId)
-              : null,
-          accountUseId: categoryChanged ? Value(category.accountUseId) : null,
+          accountCountId: countMoved ? Value(leaf.accountCountId) : null,
+          accountUseId: useMoved ? Value(leaf.accountUseId) : null,
           rateCount: Value(snap.rateCount),
           rateInteract: Value(snap.rateInteract),
         );
@@ -829,14 +994,20 @@ class BudgetService {
     double? keepCount,
     double? keepInteract,
     bool updateAccountRate = true,
+    DateTime? at,
+    String? excludeTxId,
   }) async {
-    Future<double?> accountRate(String? accountId) async {
-      if (accountId == null) return null;
-      final a = await (db.select(
-        db.budgetAccountsTable,
-      )..where((t) => t.id.equals(accountId))).getSingleOrNull();
-      return a?.rateToBase;
-    }
+    // Read BEFORE a typed rate moves the account's current one.
+    final defaultCount = await defaultRate(
+      category.accountCountId,
+      at,
+      excludeTxId: excludeTxId,
+    );
+    final defaultInteract = await defaultRate(
+      category.accountUseId,
+      at,
+      excludeTxId: excludeTxId,
+    );
 
     Future<void> setAccountRate(String? accountId, double? typed) async {
       if (accountId == null || typed == null || !(typed > 0)) return;
@@ -864,12 +1035,12 @@ class BudgetService {
           ? typedCount
           : ok(keepCount)
           ? keepCount
-          : await accountRate(category.accountCountId),
+          : defaultCount,
       rateInteract: ok(typedInteract)
           ? typedInteract
           : ok(keepInteract)
           ? keepInteract
-          : await accountRate(category.accountUseId),
+          : defaultInteract,
     );
   }
 

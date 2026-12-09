@@ -221,6 +221,18 @@ class _Ctx {
     return const {};
   }
 
+  /// Sets [key] of line [i]'s override unless it already has a value.
+  void seedLineOv(int i, String key, Object value) {
+    if (lineOv(i)[key] != null) return;
+    final lines = overrides['lines'] is Map
+        ? Map<String, dynamic>.from(overrides['lines'] as Map)
+        : <String, dynamic>{};
+    final own = lines['$i'] is Map ? Map<String, dynamic>.from(lines['$i'] as Map) : <String, dynamic>{};
+    own[key] = value;
+    lines['$i'] = own;
+    overrides['lines'] = lines;
+  }
+
   /// A twin line takes the category choice (`category_id`, `new_name`) of its
   /// first line, unless it has a choice of its own. Stored in the overrides.
   void inheritCategory(int from, int to) {
@@ -673,12 +685,45 @@ class DraftBuilder {
       lines.add(line);
     }
 
-    // Expected total after skipped lines.
+    // Lines the user added by hand (missed by the OCR): index kAddedLineBase + n.
+    final addedRaw = overrides['added'];
+    if (addedRaw is List) {
+      var n = 0;
+      for (final a in AddedLine.listFromJson(addedRaw)) {
+        final idx = kAddedLineBase + n++;
+        final old = prevCommitted[idx];
+        if (old != null) {
+          lines.add(old);
+          continue;
+        }
+        if (a.categoryId != null) ctx.seedLineOv(idx, 'category_id', a.categoryId!);
+        if (a.categoryId != null && a.newName != null) ctx.seedLineOv(idx, 'new_name', a.newName!);
+        final line = DraftLine(
+          index: idx,
+          raw: a.name,
+          name: a.name,
+          amount: a.amount,
+          quantity: 1,
+          unit: 'piece',
+          unitPrice: a.amount,
+          flags: const [],
+        );
+        await _finishLine(ctx, line, merchant: ex.merchant, unknownWeight: false);
+        lines.add(line);
+      }
+    }
+
+    // Expected total after skipped lines. A line the OCR MISREAD (misread
+    // override) is dropped without lowering the printed total; a typed
+    // "видали рядок" removes a real line, so the expected total shrinks.
     double? expectedAdj = expected;
     if (expected != null) {
       var adj = expected;
       for (final l in lines) {
-        if (l.skipped && !l.committed) adj -= _origNet(parsed, l.index);
+        if (l.index >= kAddedLineBase) continue;
+        if (l.skipped && !l.committed && ctx.lineOv(l.index)['misread'] != true) {
+          adj -= _origNet(parsed, l.index);
+        }
       }
       expectedAdj = adj;
     }

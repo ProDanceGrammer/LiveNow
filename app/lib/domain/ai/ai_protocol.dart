@@ -198,17 +198,22 @@ class ConfirmDecision {
     required this.draftMessageId,
     required this.confirm,
     this.edits = const [],
+    this.added = const [],
   });
 
   final String draftMessageId;
   final bool confirm;
   final List<LineEdit> edits;
 
+  /// Lines the user added by hand (missed by the OCR).
+  final List<AddedLine> added;
+
   Map<String, dynamic> toJson() => {
     'v': 1,
     'draft_message_id': draftMessageId,
     'action': confirm ? 'confirm' : 'reject',
     'edits': [for (final e in edits) e.toJson()],
+    if (added.isNotEmpty) 'added': [for (final a in added) a.toJson()],
   };
 
   factory ConfirmDecision.fromJson(Map<String, dynamic> j) => ConfirmDecision(
@@ -219,7 +224,55 @@ class ConfirmDecision {
         for (final e in j['edits'] as List)
           if (e is Map) LineEdit.fromJson(Map<String, dynamic>.from(e)),
     ],
+    added: AddedLine.listFromJson(j['added']),
   );
+}
+
+/// A receipt line the user added by hand: it counts toward the printed total.
+class AddedLine {
+  const AddedLine({required this.name, required this.amount, this.categoryId, this.newName});
+
+  static const maxEntries = 50;
+  static const maxNameLength = 200;
+
+  final String name;
+  final double amount;
+
+  /// An existing category; with [newName] it is the GROUP the new category goes in.
+  final String? categoryId;
+  final String? newName;
+
+  Map<String, dynamic> toJson() => {
+    'name': name,
+    'amount': amount,
+    if (categoryId != null) 'category_id': categoryId,
+    if (newName != null) 'new_name': newName,
+  };
+
+  /// Tolerant: malformed entries are skipped, at most [maxEntries] are kept.
+  static List<AddedLine> listFromJson(Object? raw) {
+    final out = <AddedLine>[];
+    if (raw is! List) return out;
+    for (final e in raw) {
+      if (out.length >= maxEntries) break;
+      if (e is! Map) continue;
+      final name = (e['name'] ?? '').toString().trim();
+      final amount = e['amount'];
+      if (name.isEmpty || name.length > maxNameLength) continue;
+      if (amount is! num || !amount.isFinite || amount <= 0) continue;
+      final cat = e['category_id']?.toString();
+      final nn = e['new_name']?.toString().trim();
+      out.add(
+        AddedLine(
+          name: name,
+          amount: amount.toDouble(),
+          categoryId: cat == null || cat.isEmpty ? null : cat,
+          newName: nn == null || nn.isEmpty ? null : nn,
+        ),
+      );
+    }
+    return out;
+  }
 }
 
 /// A change to one draft line (null = unchanged).
@@ -231,9 +284,14 @@ class LineEdit {
     this.unitPrice,
     this.unit,
     this.newName,
+    this.misread = false,
   });
 
   final int index;
+
+  /// The OCR misread this line: drop it WITHOUT lowering the printed total
+  /// (unlike the typed "видали рядок N", which also reduces the expected total).
+  final bool misread;
 
   /// An existing category; with [newName] it is the GROUP the new category goes in.
   final String? categoryId;
@@ -253,9 +311,11 @@ class LineEdit {
     'unit_price': unitPrice,
     if (unit != null) 'unit': unit,
     if (newName != null) 'new_name': newName,
+    if (misread) 'misread': true,
   };
 
   factory LineEdit.fromJson(Map<String, dynamic> j) => LineEdit(
+    misread: j['misread'] == true,
     index: (j['i'] as num?)?.toInt() ?? 0,
     categoryId: j['category_id']?.toString(),
     quantity: (j['quantity'] as num?)?.toDouble(),

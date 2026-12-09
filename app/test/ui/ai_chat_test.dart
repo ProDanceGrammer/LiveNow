@@ -620,6 +620,67 @@ void main() {
     expect(find.byKey(const ValueKey('ai-draft-confirm')), findsNothing);
   });
 
+  uiTest('draft card: delete a misread line (undo, delete again), add a line, Confirm sends both', (
+    tester,
+  ) async {
+    late String catId;
+    await mount(
+      tester,
+      AiChatScreenForTest.of(() => thread),
+      seed: () async {
+        final seed = Seed(db);
+        final group = await seed.group('Food');
+        catId = await seed.leaf('Cheese', price: 10, parentId: group);
+        final job = await insertJob(AiJobState.draftReady, AiStage.waiting);
+        await insertMessage(kind: AiMessageKind.draft, json: draftJson, jobId: job);
+      },
+    );
+    final del1 = find.byKey(const ValueKey('ai-draft-line-delete-1'));
+    expect(del1, findsOneWidget);
+    await tester.tap(del1);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('ai-draft-line-1')), findsNothing);
+    expect(find.text('Removed: Pears'), findsOneWidget);
+    expect(find.text('Lines 60 of 120 TRY'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('ai-draft-line-undo-1')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('ai-draft-line-1')), findsOneWidget);
+    expect(find.text('Lines add up to 120 TRY'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('ai-draft-line-delete-1')));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('ai-draft-add-line')));
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(find.byKey(const ValueKey('ai-add-line-ok'))).onPressed, isNull);
+    await tester.enterText(find.byKey(const ValueKey('ai-add-line-name')), 'Cheese 200g');
+    await tester.enterText(find.byKey(const ValueKey('ai-add-line-amount')), '60,5');
+    await tester.tap(find.byKey(const ValueKey('ai-add-line-category')));
+    await tester.pumpAndSettle();
+    await settle(tester);
+    await tester.enterText(find.byKey(const ValueKey('ai-chooser-search')), 'Chee');
+    await settle(tester);
+    await tester.tap(find.byKey(const ValueKey('ai-chooser-result-0')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('ai-add-line-ok')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('ai-draft-added-0')), findsOneWidget);
+    expect(find.text('Lines 120.50 of 120 TRY'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('ai-draft-confirm')));
+    await settle(tester);
+    final row = (await tester.runAsync(
+      () => (db.select(db.aiMessagesTable)..where((t) => t.kind.equals(AiMessageKind.confirm))).getSingle(),
+    ))!;
+    final d = ConfirmDecision.fromJson(jsonDecode(row.contentJson) as Map<String, dynamic>);
+    expect(d.edits.where((e) => e.misread).map((e) => e.index), [1]);
+    expect(d.added, hasLength(1));
+    expect(d.added.single.name, 'Cheese 200g');
+    expect(d.added.single.amount, 60.5);
+    expect(d.added.single.categoryId, catId);
+  });
+
   uiTest('a translated, suggested line shows the Ukrainian name, the printed one and badges', (
     tester,
   ) async {

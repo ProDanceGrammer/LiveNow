@@ -687,12 +687,28 @@ class _BudgetCategoryDialogState extends ConsumerState<BudgetCategoryDialog> {
     final navigator = Navigator.of(context);
     final overlay = rootOverlayOf(context);
     final service = ref.read(budgetServiceProvider);
+    final history = ref.read(undoHistoryProvider.notifier);
     try {
-      final saved = await service.saveCategory(_input(_parentId));
+      final result = await service.saveCategoryMovingTransactions(
+        _input(_parentId),
+      );
+      final saved = result.id;
       _savedId = saved;
+      final moved = result.moved;
+      if (moved != null) {
+        // Its transactions followed the new account: one Undo puts them back
+        // (the category itself keeps the new account).
+        offerUndo(
+          overlay,
+          history,
+          'Moved ${moved.count} transaction${moved.count == 1 ? '' : 's'} '
+          'to the new account',
+          () => service.undoAccountMove(moved),
+        );
+      }
       if (close) {
         navigator.pop(saved);
-      } else {
+      } else if (moved == null) {
         showInfoToast(overlay, 'Saved');
       }
     } on BudgetCycleException catch (e) {
@@ -1587,16 +1603,25 @@ class _BudgetTransactionDialogState
 
   /// Saves this transaction's edits, copies it (Undo in a toast), closes this
   /// dialog and opens the copy's.
+  /// Saves this transaction (a new one is created first), copies it and opens
+  /// the copy in place of this dialog.
   Future<void> _duplicate() async {
     final source = widget.existing;
-    if (source == null) return;
     final overlay = rootOverlayOf(context);
     final navigator = Navigator.of(context);
     final db = ref.read(databaseProvider);
     final service = ref.read(budgetServiceProvider);
     final history = ref.read(undoHistoryProvider.notifier);
     if (!await _write()) return;
-    final copyId = await service.duplicateTransaction(source.row.id);
+    final sourceId = source?.row.id ?? _savedId;
+    if (sourceId == null) return;
+    // The copy's dialog shows the date/action as this dialog knows them.
+    final sourceDate =
+        source?.date ??
+        (_actionId != null ? _actionStart : _date) ??
+        DateTime.now();
+    final sourceActionName = source?.actionName ?? _actionName;
+    final copyId = await service.duplicateTransaction(sourceId);
     if (copyId == null) return;
     offerUndo(
       overlay,
@@ -1616,9 +1641,9 @@ class _BudgetTransactionDialogState
           existing: BudgetTxItem(
             row: copy,
             date: copy.actionId == null
-                ? (dateTimeFromDb(copy.occurredAt) ?? source.date)
-                : source.date,
-            actionName: source.actionName,
+                ? (dateTimeFromDb(copy.occurredAt) ?? sourceDate)
+                : sourceDate,
+            actionName: sourceActionName,
           ),
         ),
       );
@@ -1689,6 +1714,35 @@ class _BudgetTransactionDialogState
     return false;
   }
 
+  /// The rates a save without a typed rate would store
+  /// ([BudgetService.defaultRate] for this transaction's date), shown in the
+  /// preview and under the rate fields. [_defaultsKey] = what they were read
+  /// for; a change of category accounts, action or date reads them again.
+  double? _defaultCount;
+  double? _defaultInteract;
+  String? _defaultsKey;
+  final DateTime _openedAt = DateTime.now();
+
+  void _refreshDefaults(String? countId, String? useId, List<Object?> rates) {
+    final at = _actionId != null
+        ? _actionStart
+        : (_date ?? widget.existing?.date ?? _openedAt);
+    final key = '$countId|$useId|${at?.toIso8601String()}|$rates';
+    if (key == _defaultsKey) return;
+    _defaultsKey = key;
+    final service = ref.read(budgetServiceProvider);
+    final self = widget.existing?.row.id ?? _savedId;
+    unawaited(() async {
+      final c = await service.defaultRate(countId, at, excludeTxId: self);
+      final u = await service.defaultRate(useId, at, excludeTxId: self);
+      if (!mounted || _defaultsKey != key) return;
+      setState(() {
+        _defaultCount = c;
+        _defaultInteract = u;
+      });
+    }());
+  }
+
   @override
   Widget build(BuildContext context) {
     final cats = ref.watch(budgetCategoriesProvider).value ?? const [];
@@ -1701,6 +1755,22 @@ class _BudgetTransactionDialogState
     final useAccount = accounts
         .where((a) => a.id == cat?.accountUseId)
         .firstOrNull;
+    // The accounts' current rates are part of the key: changing one in the
+    // account dialog refreshes the default here.
+    _refreshDefaults(countAccount?.id, useAccount?.id, [
+      countAccount?.rateToBase,
+      useAccount?.rateToBase,
+    ]);
+    // A stored rate belongs to the account the row was written with: after the
+    // category moved to another account it no longer applies.
+    final storedCount =
+        widget.existing?.row.accountCountId == countAccount?.id
+        ? widget.existing?.row.rateCount
+        : null;
+    final storedInteract =
+        widget.existing?.row.accountUseId == useAccount?.id
+        ? widget.existing?.row.rateInteract
+        : null;
     final qty = parseBudgetNumber(_quantity.text) ?? 0;
     final price = parseBudgetNumber(_price.text) ?? 0;
 
@@ -1737,13 +1807,13 @@ class _BudgetTransactionDialogState
           accountUseId: useAccount?.id,
           rateCount: rate(
             _rateCount,
-            widget.existing?.row.rateCount,
-            countAccount?.rateToBase,
+            storedCount,
+            _defaultCount ?? countAccount?.rateToBase,
           ),
           rateInteract: rate(
             _rateInteract,
-            widget.existing?.row.rateInteract,
-            useAccount?.rateToBase,
+            storedInteract,
+            _defaultInteract ?? useAccount?.rateToBase,
           ),
         ),
         {for (final a in accounts) a.id: budgetAcctFromRow(a)},
@@ -1780,7 +1850,8 @@ class _BudgetTransactionDialogState
             ),
           ),
           // Phone: Duplicate is an icon here so the actions row does not overflow.
-          if (widget.existing != null && usePhoneLayout(context))
+          // A new transaction too: Duplicate saves it first.
+          if (usePhoneLayout(context))
             IconButton(
               key: const ValueKey('tx-duplicate'),
               tooltip: 'Duplicate',
@@ -1977,7 +2048,7 @@ class _BudgetTransactionDialogState
                     labelText: 'Rate (count)',
                     helperText: countAccount == null
                         ? null
-                        : 'now ${budgetNumber(countAccount.rateToBase)}',
+                        : 'default ${budgetNumber(_defaultCount ?? countAccount.rateToBase)}',
                   ),
                   validator: optionalNumber,
                   onChanged: (_) => setState(() {}),
@@ -1990,7 +2061,7 @@ class _BudgetTransactionDialogState
                     labelText: 'Rate (use)',
                     helperText: useAccount == null
                         ? null
-                        : 'now ${budgetNumber(useAccount.rateToBase)}',
+                        : 'default ${budgetNumber(_defaultInteract ?? useAccount.rateToBase)}',
                   ),
                   validator: optionalNumber,
                   onChanged: (_) => setState(() {}),
@@ -2008,7 +2079,7 @@ class _BudgetTransactionDialogState
         ]),
       ),
       actions: [
-        if (widget.existing != null && !usePhoneLayout(context))
+        if (!usePhoneLayout(context))
           TextButton.icon(
             key: const ValueKey('tx-duplicate'),
             onPressed: _duplicate,

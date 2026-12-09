@@ -793,8 +793,18 @@ class AiJobRunner {
         return;
       }
       userConfirmed = true;
+      if (decision.added.isNotEmpty) {
+        // Replaces (not appends): the card sends its full list each time.
+        d.overrides['added'] = [for (final a in decision.added) a.toJson()];
+      }
       for (final e in decision.edits) {
+        if (e.index >= kAddedLineBase) continue; // added lines are never edited
         final ov = _lineOv(d, e.index);
+        if (e.misread) {
+          ov['skip'] = true;
+          ov['misread'] = true;
+          continue;
+        }
         if (e.categoryId != null) {
           ov['category_id'] = e.categoryId;
           // Picked by hand in the list: the next receipt starts from it.

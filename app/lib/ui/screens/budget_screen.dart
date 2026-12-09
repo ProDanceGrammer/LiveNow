@@ -1256,6 +1256,13 @@ class _TransactionsViewState extends ConsumerState<_TransactionsView>
       );
       final grouped = grouping != TxGroupBy.none;
       final nestedMode = grouping == TxGroupBy.dateAction;
+      // Rows sit a little to the right, under the deepest header: their card
+      // edge lines up with that header's chevron (see `_GroupHeader` padding).
+      final tileIndent = nestedMode
+          ? (phone ? 20.0 : 32.0)
+          : grouped
+          ? (phone ? 4.0 : 16.0)
+          : 0.0;
       // The flat list: group headers (folded groups hide their rows), day
       // headings and tiles.
       final entries = <Object>[];
@@ -1493,6 +1500,7 @@ class _TransactionsViewState extends ConsumerState<_TransactionsView>
                         phone: phone,
                         accountIcon: accounts[t.row.accountCountId]?.icon,
                         hasAccount: accounts[t.row.accountCountId] != null,
+                        indent: tileIndent,
                       );
                     },
                   ),
@@ -1615,6 +1623,23 @@ class _GroupHeader extends ConsumerWidget {
                 ),
                 icon: const Icon(Icons.bolt_outlined),
                 onPressed: () => openActionById(context, ref, actionId),
+              ),
+              // A new transaction already linked to this action.
+              IconButton(
+                key: ValueKey('budget-tx-action-add-$actionId'),
+                tooltip: 'Add transaction',
+                visualDensity: VisualDensity.compact,
+                iconSize: 18,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints.tightFor(
+                  width: 32,
+                  height: 28,
+                ),
+                // Not `add_card_outlined`: that glyph is missing from the
+                // bundled icon font (renders blank).
+                icon: const Icon(Icons.add),
+                onPressed: () =>
+                    BudgetTransactionDialog.show(context, actionId: actionId),
               ),
               if (urgency != null)
                 ParamValue.urgency(
@@ -2091,7 +2116,12 @@ class _TransactionTile extends ConsumerWidget {
     required this.phone,
     this.accountIcon,
     this.hasAccount = false,
+    this.indent = 0,
   });
+
+  /// Extra LEFT margin under a group header (the right edge, and with it the
+  /// value columns, stays where it is).
+  final double indent;
 
   final BudgetTxItem item;
   final BudgetCategory? category;
@@ -2256,7 +2286,7 @@ class _TransactionTile extends ConsumerWidget {
               child: categoryRow,
             ),
           );
-    return _card(
+    final card = _card(
       padding: EdgeInsets.zero,
       child: DecoratedBox(
         decoration: BoxDecoration(
@@ -2331,6 +2361,9 @@ class _TransactionTile extends ConsumerWidget {
         ),
       ),
     );
+    return indent > 0
+        ? Padding(padding: EdgeInsets.only(left: indent), child: card)
+        : card;
   }
 }
 
