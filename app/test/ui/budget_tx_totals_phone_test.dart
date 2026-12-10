@@ -107,7 +107,7 @@ void main() {
 
     // The card is the list's first row: scrolled, it leaves WITH the headers
     // instead of cutting them off under a fixed card.
-    await tester.drag(find.byType(ListView).last, const Offset(0, -60));
+    await tester.drag(find.byType(CustomScrollView).last, const Offset(0, -60));
     await tester.pump();
     final card2 = tester.getRect(totals).bottom + 10;
     expect(tester.getRect(headers.first).top, greaterThanOrEqualTo(card2));

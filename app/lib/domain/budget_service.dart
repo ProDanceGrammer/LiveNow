@@ -2,12 +2,14 @@ import 'package:drift/drift.dart';
 
 import '../core/data_exceptions.dart';
 import '../core/ids.dart';
+import '../core/local_time.dart';
 import '../core/number_rules.dart';
 import '../core/text_rules.dart';
 import '../core/time_codec.dart';
 import '../data/database.dart';
 import 'budget_rules.dart';
 import 'name_sort.dart';
+import 'tx_drop_rules.dart';
 
 /// A parent/percent link that would close a loop.
 class BudgetCycleException implements Exception {
@@ -514,11 +516,10 @@ class BudgetService {
   }
 
   /// The rate a transaction of account [accountId] dated [at] gets when none
-  /// is typed. A transaction dated after every other one of that account (the
-  /// usual "now") takes the account's current rate; a back-dated one takes the
-  /// rate of the newest transaction of that account dated at or before it
-  /// (the account in either role; same moment = e.g. the same action), else
-  /// the current rate. [excludeTxId] = the transaction being written.
+  /// is typed: the rate of the newest transaction of that account (in either
+  /// role) dated on an EARLIER day than [at] (app time zone; yesterday or
+  /// older, never the same day), else the account's current rate (no earlier
+  /// transaction at all). [excludeTxId] = the transaction being written.
   Future<double?> defaultRate(
     String? accountId,
     DateTime? at, {
@@ -530,38 +531,52 @@ class BudgetService {
     )..where((t) => t.id.equals(accountId))).getSingleOrNull();
     final current = account?.rateToBase;
     if (at == null) return current;
-    final when = dateTimeToDb(at.toUtc())!;
-    const uses =
-        '((t.account_count_id = ?1 AND t.rate_count > 0) OR '
-        '(t.account_use_id = ?1 AND t.rate_interact > 0)) AND t.id <> ?2';
+    // Only EARLIER DAYS count (app time zone): same-day siblings (copies,
+    // other lines of the same purchase) never set each other's rate.
+    final dayStart = dateTimeToDb(localDayStart(at.toUtc()))!;
     const date = 'COALESCE(a.start_at, t.occurred_at)';
-    final vars = [
-      Variable.withString(accountId),
-      Variable.withString(excludeTxId ?? ''),
-      Variable.withString(when),
-    ];
-    final newer = await db
-        .customSelect(
-          'SELECT 1 FROM budget_transactions t '
-          'LEFT JOIN actions a ON a.id = t.action_id '
-          'WHERE $uses AND $date > ?3 LIMIT 1',
-          variables: vars,
-        )
-        .getSingleOrNull();
-    if (newer == null) return current;
     final earlier = await db
         .customSelect(
           'SELECT CASE WHEN t.account_count_id = ?1 AND t.rate_count > 0 '
           'THEN t.rate_count ELSE t.rate_interact END AS r '
           'FROM budget_transactions t '
           'LEFT JOIN actions a ON a.id = t.action_id '
-          // `<=`: one at the same moment (e.g. on the same action) counts.
-          'WHERE $uses AND $date <= ?3 '
+          'WHERE ((t.account_count_id = ?1 AND t.rate_count > 0) OR '
+          '(t.account_use_id = ?1 AND t.rate_interact > 0)) AND t.id <> ?2 '
+          'AND $date < ?3 '
           'ORDER BY $date DESC, t.created_at DESC LIMIT 1',
-          variables: vars,
+          variables: [
+            Variable.withString(accountId),
+            Variable.withString(excludeTxId ?? ''),
+            Variable.withString(dayStart),
+          ],
         )
         .getSingleOrNull();
     return earlier?.read<double>('r') ?? current;
+  }
+
+  /// A copy of category [id]'s own settings (type, unit, price, percent,
+  /// frequency, end date, parent, accounts) named "`name` (copy)", without its
+  /// transactions or sub-categories; returns the copy's id, or null when the
+  /// category is gone. Undo = [deleteCategory] of the copy.
+  Future<String?> duplicateCategory(String id) async {
+    final row = await (db.select(
+      db.budgetCategoriesTable,
+    )..where((t) => t.id.equals(id))).getSingleOrNull();
+    if (row == null) return null;
+    final copyId = newId();
+    final now = dateTimeToDb(DateTime.now())!;
+    await db
+        .into(db.budgetCategoriesTable)
+        .insert(
+          row.copyWith(
+            id: copyId,
+            name: cleanName('${row.name} (copy)', what: 'category name'),
+            createdAt: now,
+            updatedAt: now,
+          ),
+        );
+    return copyId;
   }
 
   /// Puts category [id] under [parentId] (null = top level) leaving everything
@@ -750,6 +765,10 @@ class BudgetService {
     double? rateCount,
     double? rateInteract,
     bool updateAccountRate = true,
+    // The user cleared that rate: it is re-picked ([defaultRate]) instead of
+    // kept.
+    bool resetRateCount = false,
+    bool resetRateInteract = false,
   }) {
     final qty = quantity == null
         ? null
@@ -794,6 +813,8 @@ class BudgetService {
       if (newCategoryId != null &&
           (countMoved ||
               useMoved ||
+              resetRateCount ||
+              resetRateInteract ||
               unitPrice != null ||
               rateCount != null ||
               rateInteract != null)) {
@@ -804,8 +825,10 @@ class BudgetService {
           // Only typed rates move the account; carried-over ones must not.
           typedCount: rateCount,
           typedInteract: rateInteract,
-          keepCount: countMoved ? null : row.rateCount,
-          keepInteract: useMoved ? null : row.rateInteract,
+          keepCount: countMoved || resetRateCount ? null : row.rateCount,
+          keepInteract: useMoved || resetRateInteract
+              ? null
+              : row.rateInteract,
           updateAccountRate: updateAccountRate,
           at: await _effectiveDate(
             actionId.present ? actionId.value : row.actionId,
@@ -829,6 +852,41 @@ class BudgetService {
       )..where((t) => t.id.equals(id))).write(companion);
     });
   }
+
+  /// Drag and drop in the Transactions list: applies [drop] to transaction
+  /// [id] through [updateTransaction] (so a new category re-snapshots its
+  /// accounts and rates, a new action gives the date). Returns the row as it
+  /// was, for [restoreTransaction]; null when it is gone.
+  Future<BudgetTransaction?> dropTransaction(String id, TxDrop drop) async {
+    final before = await (db.select(
+      db.budgetTransactionsTable,
+    )..where((t) => t.id.equals(id))).getSingleOrNull();
+    if (before == null) return null;
+    final current =
+        await _effectiveDate(before.actionId, before.occurredAt) ??
+        DateTime.now().toUtc();
+    switch (drop.kind) {
+      case TxDropKind.action:
+        await updateTransaction(id, actionId: Value(drop.actionId));
+      case TxDropKind.unlink:
+        await updateTransaction(
+          id,
+          actionId: const Value(null),
+          // Keep the date it had (its action's start) unless a day is given.
+          date: drop.day == null ? current : atLocalDayOf(current, drop.day!),
+        );
+      case TxDropKind.day:
+        await updateTransaction(id, date: atLocalDayOf(current, drop.day!));
+      case TxDropKind.category:
+        await updateTransaction(id, categoryId: drop.categoryId);
+    }
+    return before;
+  }
+
+  /// Writes [row] back over the transaction with its id (an UPDATE, never an
+  /// insert-or-replace: the row keeps its links). Undo of [dropTransaction].
+  Future<void> restoreTransaction(BudgetTransaction row) =>
+      db.update(db.budgetTransactionsTable).replace(row);
 
   Future<BudgetTransaction?> deleteTransaction(String id) async {
     final row = await (db.select(

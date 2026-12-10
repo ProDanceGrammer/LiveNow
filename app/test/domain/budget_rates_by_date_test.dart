@@ -65,10 +65,11 @@ void main() {
       expect(r.rateInteract, 42);
     });
 
-    test('the newest transaction takes the account\'s current rate', () async {
+    test('the newest transaction also takes the earlier day\'s rate, not the '
+        'account\'s current one', () async {
       await txAt(_day(10, 1), 42);
       final id = await b.createTransaction(categoryId: food, date: _day(12, 9));
-      expect((await row(id)).rateCount, 50);
+      expect((await row(id)).rateCount, 42);
     });
 
     test('nothing before it: the current rate', () async {
@@ -89,22 +90,41 @@ void main() {
       expect((await row(id)).rateCount, 40);
     });
 
-    test('another transaction on the same action gives its rate', () async {
+    test('a same-day sibling never sets the rate: the newest EARLIER day '
+        'does', () async {
       final actionId = await ActionService(db).createAction(
         name: 'Market',
         startAt: _day(10, 8),
         endAt: _day(10, 8).add(const Duration(hours: 1)),
       );
+      await txAt(_day(10, 1), 42);
+      // A wrong rate on the same action (same day).
       await b.createTransaction(
         categoryId: food,
         actionId: actionId,
-        rateCount: 40,
-        rateInteract: 40,
+        rateCount: 99,
+        rateInteract: 99,
         updateAccountRate: false,
       );
-      await txAt(_day(12, 1), 48);
+      // Same day, another time: ignored too.
+      await txAt(_day(10, 8).subtract(const Duration(hours: 2)), 77);
       final id = await b.createTransaction(categoryId: food, actionId: actionId);
-      expect((await row(id)).rateCount, 40);
+      expect((await row(id)).rateCount, 42);
+    });
+
+    test('clearing a rate on a saved transaction re-picks the default', () async {
+      await txAt(_day(10, 1), 42);
+      final id = await b.createTransaction(
+        categoryId: food,
+        date: _day(10, 10),
+        rateCount: 99,
+        rateInteract: 99,
+        updateAccountRate: false,
+      );
+      await b.updateTransaction(id, resetRateCount: true);
+      final r = await row(id);
+      expect(r.rateCount, 42);
+      expect(r.rateInteract, 99); // the other side was not cleared
     });
 
     test('the account counts in either role', () async {
@@ -138,6 +158,26 @@ void main() {
       )..where((t) => t.id.equals(lira))).getSingle();
       expect(acc.rateToBase, 43);
     });
+  });
+
+  test('duplicating a category copies its settings, not its transactions',
+      () async {
+    await txAt(_day(10, 1), 42);
+    final copyId = await b.duplicateCategory(food);
+    final copy = await (db.select(
+      db.budgetCategoriesTable,
+    )..where((t) => t.id.equals(copyId!))).getSingle();
+    expect(copy.name, 'Food (copy)');
+    expect(copy.price, 10);
+    expect(copy.accountCountId, lira);
+    expect(copy.accountUseId, lira);
+    final txs = await (db.select(
+      db.budgetTransactionsTable,
+    )..where((t) => t.categoryId.equals(copyId!))).get();
+    expect(txs, isEmpty);
+    // Undo = delete the copy.
+    await b.deleteCategory(copyId!);
+    expect(await b.duplicateCategory('missing'), isNull);
   });
 
   group('a category\'s account change moves its transactions', () {

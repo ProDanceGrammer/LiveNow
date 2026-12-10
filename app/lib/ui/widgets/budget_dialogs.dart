@@ -682,8 +682,10 @@ class _BudgetCategoryDialogState extends ConsumerState<BudgetCategoryDialog> {
     primaryActivator(LogicalKeyboardKey.numpadEnter): _save,
   };
 
-  Future<void> _persist({required bool close}) async {
-    if (!_form.currentState!.validate()) return;
+  /// Saves the form; true when it was written. [quiet] = no "Saved" toast
+  /// (Duplicate shows its own).
+  Future<bool> _persist({required bool close, bool quiet = false}) async {
+    if (!_form.currentState!.validate()) return false;
     final navigator = Navigator.of(context);
     final overlay = rootOverlayOf(context);
     final service = ref.read(budgetServiceProvider);
@@ -708,9 +710,10 @@ class _BudgetCategoryDialogState extends ConsumerState<BudgetCategoryDialog> {
       }
       if (close) {
         navigator.pop(saved);
-      } else if (moved == null) {
+      } else if (moved == null && !quiet) {
         showInfoToast(overlay, 'Saved');
       }
+      return true;
     } on BudgetCycleException catch (e) {
       setState(() => _error = e.message);
     } on BudgetGroupException catch (e) {
@@ -719,6 +722,36 @@ class _BudgetCategoryDialogState extends ConsumerState<BudgetCategoryDialog> {
       setState(() => _error = e.text);
     } on InvalidNameException catch (e) {
       setState(() => _error = e.message);
+    }
+    return false;
+  }
+
+  /// Saves this category (a new one is created first), copies its settings
+  /// (not its transactions or sub-categories) and opens the copy in place of
+  /// this dialog; Undo deletes the copy.
+  Future<void> _duplicate() async {
+    final overlay = rootOverlayOf(context);
+    final navigator = Navigator.of(context);
+    final db = ref.read(databaseProvider);
+    final service = ref.read(budgetServiceProvider);
+    final history = ref.read(undoHistoryProvider.notifier);
+    if (!await _persist(close: false, quiet: true)) return;
+    final sourceId = _savedId;
+    if (sourceId == null) return;
+    final copyId = await service.duplicateCategory(sourceId);
+    if (copyId == null) return;
+    offerUndo(
+      overlay,
+      history,
+      'Duplicated category',
+      () => service.deleteCategory(copyId),
+    );
+    final copy = await (db.select(
+      db.budgetCategoriesTable,
+    )..where((t) => t.id.equals(copyId))).getSingleOrNull();
+    navigator.pop(sourceId);
+    if (copy != null && navigator.mounted) {
+      unawaited(BudgetCategoryDialog.show(navigator.context, existing: copy));
     }
   }
 
@@ -806,10 +839,16 @@ class _BudgetCategoryDialogState extends ConsumerState<BudgetCategoryDialog> {
   /// Adds a sub-category: the picker lists every category that is not above
   /// this one (a pick is moved under it) and can create a new one.
   Future<void> _addSub(List<BudgetCategory> cats) async {
-    final id = widget.existing!.id;
+    // A new category is saved first (it needs an id to hold children).
+    if (widget.existing == null && _savedId == null) {
+      if (!await _persist(close: false, quiet: true)) return;
+      if (!mounted) return;
+    }
+    final id = widget.existing?.id ?? _savedId;
+    if (id == null) return;
     // Never offer this category or anything above it (that would be a loop).
     final above = <String>{id};
-    var p = widget.existing!.parentId;
+    var p = _parentId;
     final byId = {for (final c in cats) c.id: c};
     while (p != null && above.add(p)) {
       p = byId[p]?.parentId;
@@ -973,7 +1012,8 @@ class _BudgetCategoryDialogState extends ConsumerState<BudgetCategoryDialog> {
   Widget build(BuildContext context) {
     final cats = ref.watch(budgetCategoriesProvider).value ?? const [];
     final accounts = ref.watch(budgetAccountsProvider).value ?? const [];
-    final id = widget.existing?.id;
+    // A new category counts as saved once Ctrl+S / "add a sub-category" wrote it.
+    final id = widget.existing?.id ?? _savedId;
     final isGroup = id != null && cats.any((c) => c.parentId == id);
     final byId = {for (final c in cats) c.id: c};
     final percent = _unit == BudgetUnit.percentPerMonth;
@@ -1065,6 +1105,14 @@ class _BudgetCategoryDialogState extends ConsumerState<BudgetCategoryDialog> {
               widget.existing == null ? 'New category' : 'Edit category',
             ),
           ),
+          // Phone: an icon here so the actions row does not overflow.
+          if (usePhoneLayout(context))
+            IconButton(
+              key: const ValueKey('category-duplicate'),
+              tooltip: 'Duplicate',
+              icon: const Icon(Icons.copy_rounded),
+              onPressed: _duplicate,
+            ),
           if (widget.existing != null)
             IconButton(
               key: const ValueKey('category-delete'),
@@ -1312,7 +1360,9 @@ class _BudgetCategoryDialogState extends ConsumerState<BudgetCategoryDialog> {
               ],
             ),
           ),
-          if (id != null) ...[
+          // Also while creating: the first "+" saves the new category, then
+          // sub-categories are picked (or created) under it.
+          ...[
             _gap,
             _linkedBlock(
               context,
@@ -1343,6 +1393,13 @@ class _BudgetCategoryDialogState extends ConsumerState<BudgetCategoryDialog> {
         ]),
       ),
       actions: [
+        if (!usePhoneLayout(context))
+          TextButton.icon(
+            key: const ValueKey('category-duplicate'),
+            onPressed: _duplicate,
+            icon: const Icon(Icons.copy_rounded),
+            label: const Text('Duplicate'),
+          ),
         TextButton(
           onPressed: () => Navigator.of(context).pop(_savedId),
           child: const Text('Cancel'),
@@ -1674,6 +1731,18 @@ class _BudgetTransactionDialogState
         _rateInteract,
         _savedRateInteract ?? existing?.rateInteract,
       );
+      // A rate field emptied on a saved transaction = back to the default
+      // (re-picked by the service), not "keep the old one".
+      bool cleared(TextEditingController c, double? before) =>
+          c.text.trim().isEmpty && before != null;
+      final resetCount = cleared(
+        _rateCount,
+        _savedRateCount ?? existing?.rateCount,
+      );
+      final resetInteract = cleared(
+        _rateInteract,
+        _savedRateInteract ?? existing?.rateInteract,
+      );
       if (existing == null && savedId == null) {
         _savedId = await service.createTransaction(
           categoryId: _categoryId!,
@@ -1696,13 +1765,18 @@ class _BudgetTransactionDialogState
           unitPrice: price,
           rateCount: rc,
           rateInteract: ri,
+          resetRateCount: resetCount,
+          resetRateInteract: resetInteract,
         );
       }
       // The saved rates are the baseline now: an unchanged rate does not move
-      // the account again on the next save.
-      _savedRateCount = parseBudgetNumber(_rateCount.text) ?? _savedRateCount;
-      _savedRateInteract =
-          parseBudgetNumber(_rateInteract.text) ?? _savedRateInteract;
+      // the account again on the next save (a cleared one has none).
+      _savedRateCount = resetCount
+          ? null
+          : parseBudgetNumber(_rateCount.text) ?? _savedRateCount;
+      _savedRateInteract = resetInteract
+          ? null
+          : parseBudgetNumber(_rateInteract.text) ?? _savedRateInteract;
       return true;
     } on BudgetGroupException catch (e) {
       setState(() => _error = e.message);
@@ -1761,16 +1835,6 @@ class _BudgetTransactionDialogState
       countAccount?.rateToBase,
       useAccount?.rateToBase,
     ]);
-    // A stored rate belongs to the account the row was written with: after the
-    // category moved to another account it no longer applies.
-    final storedCount =
-        widget.existing?.row.accountCountId == countAccount?.id
-        ? widget.existing?.row.rateCount
-        : null;
-    final storedInteract =
-        widget.existing?.row.accountUseId == useAccount?.id
-        ? widget.existing?.row.rateInteract
-        : null;
     final qty = parseBudgetNumber(_quantity.text) ?? 0;
     final price = parseBudgetNumber(_price.text) ?? 0;
 
@@ -1790,9 +1854,11 @@ class _BudgetTransactionDialogState
     final base = ref.watch(budgetSettingsProvider).value?.baseCurrency ?? 'EUR';
     TxAmounts? amounts;
     if (cat != null) {
-      double? rate(TextEditingController c, double? stored, double? current) {
+      // The field starts with the stored rate; an emptied one means "back to
+      // the default" (that is what a save then stores).
+      double? rate(TextEditingController c, double? fallback) {
         final typed = parseBudgetNumber(c.text);
-        return typed != null && typed > 0 ? typed : (stored ?? current);
+        return typed != null && typed > 0 ? typed : fallback;
       }
 
       amounts = transactionAmounts(
@@ -1807,12 +1873,10 @@ class _BudgetTransactionDialogState
           accountUseId: useAccount?.id,
           rateCount: rate(
             _rateCount,
-            storedCount,
             _defaultCount ?? countAccount?.rateToBase,
           ),
           rateInteract: rate(
             _rateInteract,
-            storedInteract,
             _defaultInteract ?? useAccount?.rateToBase,
           ),
         ),

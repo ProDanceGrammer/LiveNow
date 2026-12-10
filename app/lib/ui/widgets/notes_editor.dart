@@ -424,6 +424,14 @@ class NotesEditorState extends State<NotesEditor> with WidgetsBindingObserver {
     }
     final nodes = markdownToNotesDocument(text).root.children.toList();
     if (nodes.isEmpty) return;
+    // One plain line goes into the current line at the caret, not below it.
+    if (nodes.length == 1 &&
+        nodes.first.type == 'paragraph' &&
+        nodes.first.children.isEmpty &&
+        nodes.first.delta != null) {
+      await _pasteNodes(nodes);
+      return;
+    }
     await _insertBlocks(nodes);
   }
 
@@ -559,19 +567,89 @@ class NotesEditorState extends State<NotesEditor> with WidgetsBindingObserver {
       await AppFlowyClipboard.setData(text: raw.isEmpty ? null : raw);
       return;
     }
-    final nodes = _editorState.getSelectedNodes(selection: selection);
-    final document = Document.blank()..insert([0], nodes);
-    var markdown = documentToMarkdown(
-      document,
-      customParsers: const [_ToggleListParser()],
-    ).trimRight();
-    if (markdown.isEmpty) {
+    final nodes = _selectedBlocks(selection);
+    final String markdown;
+    if (nodes.length == 1 &&
+        nodes.first.type == 'paragraph' &&
+        listEquals(selection.start.path, selection.end.path)) {
+      // Inside one line: just the selected text, no block syntax.
       markdown = _editorState.getTextInSelection(selection).join('\n');
+    } else {
+      final document = Document.blank()..insert([0], nodes);
+      final md = documentToMarkdown(
+        document,
+        customParsers: const [_ToggleListParser()],
+      ).trimRight();
+      markdown = md.isEmpty
+          ? _editorState.getTextInSelection(selection).join('\n')
+          : md;
     }
     NotesCopyMemory.last = markdown.isEmpty
         ? null
         : (text: markdown, nodes: [for (final n in nodes) n.toJson()]);
     await AppFlowyClipboard.setData(text: markdown.isEmpty ? null : markdown);
+  }
+
+  /// Copies of the blocks [selection] (normalized) really covers: a selection
+  /// inside one line gives one paragraph with the selected text; over several
+  /// lines only blocks whose path lies between start and end are kept (no
+  /// children after the end row), first/last text cut to the selection, types,
+  /// ticks and nesting among the selected rows preserved.
+  List<Node> _selectedBlocks(Selection selection) {
+    final start = selection.start;
+    final end = selection.end;
+    if (listEquals(start.path, end.path)) {
+      final node = _editorState.getNodeAtPath(start.path);
+      final d = node?.delta;
+      if (node == null || d == null) return [];
+      return [
+        Node(
+          type: 'paragraph',
+          attributes: {
+            blockComponentDelta: d.slice(start.offset, end.offset).toJson(),
+          },
+        ),
+      ];
+    }
+    int cmp(Path a, Path b) {
+      for (var i = 0; i < a.length && i < b.length; i++) {
+        if (a[i] != b[i]) return a[i].compareTo(b[i]);
+      }
+      return a.length.compareTo(b.length);
+    }
+
+    final result = <Node>[];
+    final copies = <Node, Node>{}; // original -> copy
+    void walk(Node n) {
+      for (final child in n.children) {
+        final inRange =
+            cmp(child.path, start.path) >= 0 && cmp(child.path, end.path) <= 0;
+        if (inRange) {
+          final attrs = Map<String, Object?>.from(child.attributes);
+          final d = child.delta;
+          if (d != null) {
+            final from = listEquals(child.path, start.path) ? start.offset : 0;
+            final to = listEquals(child.path, end.path) ? end.offset : d.length;
+            attrs[blockComponentDelta] = d.slice(from, to).toJson();
+          }
+          final copy = Node(type: child.type, attributes: attrs);
+          var parent = child.parent;
+          while (parent != null && !copies.containsKey(parent)) {
+            parent = parent.parent;
+          }
+          if (parent == null) {
+            result.add(copy);
+          } else {
+            copies[parent]!.insert(copy);
+          }
+          copies[child] = copy;
+        }
+        walk(child);
+      }
+    }
+
+    walk(_editorState.document.root);
+    return result;
   }
 
   /// The phone's paste buttons: the exact blocks when the clipboard holds what

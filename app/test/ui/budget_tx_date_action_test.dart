@@ -1,4 +1,5 @@
 import 'package:drift/native.dart';
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -143,6 +144,56 @@ void main() {
     // Linked: the action's date line replaces the date picker.
     expect(find.byKey(const ValueKey('tx-action-date')), findsOneWidget);
     expect(find.textContaining('Market run'), findsWidgets);
+    await unmount(tester);
+  });
+
+  testWidgets('dragging a row onto another action\'s header links it there; '
+      'Undo puts it back', (tester) async {
+    await pump(tester);
+    final from = tester.getCenter(find.byKey(ValueKey('budget-tx-$txA')));
+    final to = tester.getCenter(find.textContaining('Cinema night (1)'));
+    final g = await tester.startGesture(from, kind: PointerDeviceKind.mouse);
+    await tester.pump(const Duration(milliseconds: 50));
+    // Small steps: the drag starts after the slop, then travels.
+    for (var i = 1; i <= 20; i++) {
+      await g.moveTo(Offset.lerp(from, to, i / 20)!);
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await g.up();
+    await settle(tester);
+    Future<String?> actionOf(String id) async => (await tester.runAsync(
+      () => (db.select(db.budgetTransactionsTable)
+            ..where((t) => t.id.equals(id)))
+          .getSingle(),
+    ))!.actionId;
+    expect(await actionOf(txA), actionB);
+    expect(find.textContaining('Cinema night (2)'), findsOneWidget);
+
+    await tester.tap(find.text('Undo'));
+    await settle(tester);
+    expect(await actionOf(txA), actionA);
+    await unmount(tester);
+  });
+
+  testWidgets('wide: rate columns left of Categories; hidden when narrower',
+      (tester) async {
+    await pump(tester);
+    expect(find.byKey(const ValueKey('tx-col-rate-count')), findsOneWidget);
+    expect(find.byKey(const ValueKey('tx-col-rate-use')), findsOneWidget);
+    final rate = find.byKey(ValueKey('tx-rate-count-$txA'));
+    expect(rate, findsOneWidget);
+    // This category has no accounts: no rate.
+    expect((tester.widget<Text>(rate)).data, '—');
+    // Left of the Categories column.
+    expect(
+      tester.getTopLeft(rate).dx,
+      lessThan(tester.getTopLeft(find.byKey(const ValueKey('tx-col-rate-use'))).dx + 1),
+    );
+
+    tester.view.physicalSize = const Size(1100, 900);
+    await tester.pump();
+    expect(find.byKey(const ValueKey('tx-col-rate-count')), findsNothing);
+    expect(find.byKey(ValueKey('tx-rate-count-$txA')), findsNothing);
     await unmount(tester);
   });
 

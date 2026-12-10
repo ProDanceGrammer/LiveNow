@@ -22,6 +22,23 @@ DateTime localDayStart(DateTime utc) {
   return tz.TZDateTime(_location, l.year, l.month, l.day).toUtc();
 }
 
+/// [timeFrom]'s local wall-clock time on the local day of [dayFrom] (both
+/// UTC instants; app time zone): "the same time, on that day".
+DateTime atLocalDayOf(DateTime timeFrom, DateTime dayFrom) {
+  final t = tz.TZDateTime.from(timeFrom, _location);
+  final d = tz.TZDateTime.from(dayFrom, _location);
+  return tz.TZDateTime(
+    _location,
+    d.year,
+    d.month,
+    d.day,
+    t.hour,
+    t.minute,
+    t.second,
+    t.millisecond,
+  ).toUtc();
+}
+
 /// UTC instant of local midnight of the day [months] calendar months before
 /// the day containing [utc]; the day of month is clamped to the length of the
 /// target month (31 March minus one month is the last day of February).

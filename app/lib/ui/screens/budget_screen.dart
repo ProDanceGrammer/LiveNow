@@ -10,7 +10,10 @@ import '../../domain/budget_rules.dart';
 import '../../domain/budget_tx_view_rules.dart';
 import '../../domain/budget_service.dart';
 import '../../domain/name_sort.dart';
+import '../../domain/tx_drop_rules.dart';
 import '../budget_providers.dart';
+import '../undo.dart' show offerUndo, undoHistoryProvider;
+import '../widgets/app_toast.dart' show rootOverlayOf;
 import '../device_prefs.dart';
 import '../saved_view_hooks.dart';
 import '../saved_views_bar.dart'
@@ -1146,6 +1149,35 @@ class _TransactionsViewState extends ConsumerState<_TransactionsView>
     _searchFocus.dispose();
     super.dispose();
   }
+
+  /// Whether dropping [item] on [drop] would change it (else the group does
+  /// not light up and the drop is refused).
+  bool _dropChanges(TxDrop drop, BudgetTxItem? item) =>
+      item != null &&
+      txDropChanges(
+        drop,
+        actionId: item.row.actionId,
+        categoryId: item.row.categoryId,
+        date: item.date,
+      );
+
+  /// A transaction was dropped on a group: change it, offer Undo.
+  /// [groupName] names the target in the toast (null = a row was the target).
+  Future<void> _dropTx(String txId, TxDrop drop, String? groupName) async {
+    final overlay = rootOverlayOf(context);
+    final service = ref.read(budgetServiceProvider);
+    final history = ref.read(undoHistoryProvider.notifier);
+    final before = await service.dropTransaction(txId, drop);
+    if (before == null) return;
+    final what = before.name.isEmpty ? 'the transaction' : '"${before.name}"';
+    offerUndo(
+      overlay,
+      history,
+      groupName == null ? 'Moved $what' : 'Moved $what to $groupName',
+      () => service.restoreTransaction(before),
+    );
+  }
+
   bool _showOptions = false;
   bool _showTemplates = false;
 
@@ -1169,7 +1201,15 @@ class _TransactionsViewState extends ConsumerState<_TransactionsView>
       ref.watch(devicePrefBoolProvider((kTxInteractPref, true))),
       ref.watch(devicePrefBoolProvider((kTxMainPref, true))),
     );
-    final cols = phone ? prefCols : const _TxCols(true, true, true);
+    // Wide: every value column; the rates too when there is room for them.
+    final cols = phone
+        ? prefCols
+        : _TxCols(
+            true,
+            true,
+            true,
+            rates: MediaQuery.sizeOf(context).width >= _kTxRatesMinWidth,
+          );
     final showTotals = ref.watch(devicePrefBoolProvider((kTxTotalsPref, true)));
     final optionsActive =
         filters.active ||
@@ -1266,6 +1306,9 @@ class _TransactionsViewState extends ConsumerState<_TransactionsView>
       // The flat list: group headers (folded groups hide their rows), day
       // headings and tiles.
       final entries = <Object>[];
+      // Drag and drop: the target each transaction row stands for (its
+      // innermost group), by transaction id.
+      final dropOfTx = <String, TxDrop>{};
       TxTotals totalsOf(TxGroup g) {
         final totals = TxTotals();
         for (final id in g.ids) {
@@ -1284,6 +1327,7 @@ class _TransactionsViewState extends ConsumerState<_TransactionsView>
               dayFolded,
               title: budgetDate(first) + (first.isAfter(now) ? '  · planned' : ''),
               isDay: true,
+              drop: TxDrop.day(first),
             ),
           );
           if (dayFolded) continue;
@@ -1300,6 +1344,10 @@ class _TransactionsViewState extends ConsumerState<_TransactionsView>
                 when = formatClockTime(firstTx.date);
               }
             }
+            // An action group links to it; "No action" unlinks onto this day.
+            final aDrop = actionId != null
+                ? TxDrop.action(actionId)
+                : TxDrop.unlink(day: first);
             entries.add(
               _GroupEntry(
                 a,
@@ -1308,8 +1356,12 @@ class _TransactionsViewState extends ConsumerState<_TransactionsView>
                 subtitle: when,
                 nested: true,
                 actionId: actionId,
+                drop: aDrop,
               ),
             );
+            for (final id in a.ids) {
+              dropOfTx[id] = aDrop;
+            }
             if (aFolded) continue;
             for (final id in a.ids) {
               entries.add(byId[id]!);
@@ -1336,8 +1388,23 @@ class _TransactionsViewState extends ConsumerState<_TransactionsView>
             includeTime: wall.hour != 0 || wall.minute != 0,
           );
         }
+        // Action and category groups take drops (account groups do not: a
+        // transaction's accounts come from its category).
+        final gDrop = switch (grouping) {
+          TxGroupBy.action =>
+            g.key.isEmpty ? const TxDrop.unlink() : TxDrop.action(g.key),
+          TxGroupBy.category => g.key.isEmpty ? null : TxDrop.category(g.key),
+          _ => null,
+        };
+        if (gDrop != null) {
+          for (final id in g.ids) {
+            dropOfTx[id] = gDrop;
+          }
+        }
         if (grouped) {
-          entries.add(_GroupEntry(g, totals, folded, subtitle: when));
+          entries.add(
+            _GroupEntry(g, totals, folded, subtitle: when, drop: gDrop),
+          );
         }
         if (folded) continue;
         BudgetTxItem? prev;
@@ -1351,6 +1418,88 @@ class _TransactionsViewState extends ConsumerState<_TransactionsView>
           prev = t;
         }
       }
+      // One list entry: a group header, a date heading or a transaction.
+      Widget buildEntry(Object e) {
+                                            if (e is _GroupEntry) {
+                        final drop = e.drop;
+                        final header = _GroupHeader(
+                          entry: e,
+                          base: base,
+                          cols: cols,
+                          showTotals: showTotals,
+                          onToggle: () {
+                            final n = ref.read(budgetTxCollapsedProvider.notifier);
+                            final next = {...n.state};
+                            if (!next.remove(e.group.key)) next.add(e.group.key);
+                            n.state = next;
+                          },
+                        );
+                        return drop == null
+                            ? header
+                            : _TxDropZone(
+                                drop: drop,
+                                accepts: (id) => _dropChanges(drop, byId[id]),
+                                onDrop: (id) => _dropTx(id, drop, e.text),
+                                child: header,
+                              );
+                      }
+                      if (e is DateTime) {
+                        return Padding(
+                          padding: phone
+                              ? const EdgeInsets.fromLTRB(18, 14, 16, 2)
+                              : const EdgeInsets.fromLTRB(16, 12, 16, 2),
+                          child: Text(
+                            budgetDate(e) +
+                                (e.isAfter(now) ? '  · planned' : ''),
+                            style: phone
+                                // A plain section header on the phone.
+                                ? TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                    letterSpacing: 0.4,
+                                    color: context.glass.textSecondary,
+                                  )
+                                : const TextStyle(fontWeight: FontWeight.w600),
+                          ),
+                        );
+                      }
+                      final t = e as BudgetTxItem;
+                      final tile = _TransactionTile(
+                        item: t,
+                        category: cats[t.row.categoryId],
+                        amounts: amounts[t.row.id]!,
+                        currency: accounts[t.row.accountCountId]?.currency,
+                        useCurrency: accounts[t.row.accountUseId]?.currency,
+                        useAccountIcon: accounts[t.row.accountUseId]?.icon,
+                        hasUseAccount: accounts[t.row.accountUseId] != null,
+                        base: base,
+                        cols: cols,
+                        phone: phone,
+                        accountIcon: accounts[t.row.accountCountId]?.icon,
+                        hasAccount: accounts[t.row.accountCountId] != null,
+                        indent: tileIndent,
+                      );
+                      // Drag the row onto another group; dropping onto a row =
+                      // onto its group.
+                      final rowDrop = dropOfTx[t.row.id];
+                      final dragged = _TxDragSource(
+                        txId: t.row.id,
+                        label: t.row.name.isEmpty
+                            ? (cats[t.row.categoryId]?.name ?? 'Transaction')
+                            : t.row.name,
+                        phone: phone,
+                        child: tile,
+                      );
+                      return rowDrop == null
+                          ? dragged
+                          : _TxDropZone(
+                              drop: rowDrop,
+                              accepts: (id) => _dropChanges(rowDrop, byId[id]),
+                              onDrop: (id) => _dropTx(id, rowDrop, null),
+                              child: dragged,
+                            );
+      }
+
       final totalsBlock = _TotalsBlock(
         key: const ValueKey('tx-totals'),
         title: 'Total (${items.length})',
@@ -1435,74 +1584,27 @@ class _TransactionsViewState extends ConsumerState<_TransactionsView>
                           : 'No transaction matches.',
                     ),
                   )
-                : ListView.builder(
-                    padding: const EdgeInsets.only(bottom: 88),
-                    itemCount: entries.length + (phoneTotals ? 1 : 0),
-                    itemBuilder: (context, i) {
-                      if (phoneTotals) {
-                        if (i == 0) {
-                          return _card(
+                : CustomScrollView(
+                    slivers: [
+                      if (phoneTotals)
+                        SliverToBoxAdapter(
+                          child: _card(
                             padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
                             child: SizedBox(
                               width: double.infinity,
                               child: totalsBlock,
                             ),
-                          );
-                        }
-                        i--;
-                      }
-                      final e = entries[i];
-                      if (e is _GroupEntry) {
-                        return _GroupHeader(
-                          entry: e,
-                          base: base,
-                          cols: cols,
-                          showTotals: showTotals,
-                          onToggle: () {
-                            final n = ref.read(budgetTxCollapsedProvider.notifier);
-                            final next = {...n.state};
-                            if (!next.remove(e.group.key)) next.add(e.group.key);
-                            n.state = next;
-                          },
-                        );
-                      }
-                      if (e is DateTime) {
-                        return Padding(
-                          padding: phone
-                              ? const EdgeInsets.fromLTRB(18, 14, 16, 2)
-                              : const EdgeInsets.fromLTRB(16, 12, 16, 2),
-                          child: Text(
-                            budgetDate(e) +
-                                (e.isAfter(now) ? '  · planned' : ''),
-                            style: phone
-                                // A plain section header on the phone.
-                                ? TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w700,
-                                    letterSpacing: 0.4,
-                                    color: context.glass.textSecondary,
-                                  )
-                                : const TextStyle(fontWeight: FontWeight.w600),
                           ),
-                        );
-                      }
-                      final t = e as BudgetTxItem;
-                      return _TransactionTile(
-                        item: t,
-                        category: cats[t.row.categoryId],
-                        amounts: amounts[t.row.id]!,
-                        currency: accounts[t.row.accountCountId]?.currency,
-                        useCurrency: accounts[t.row.accountUseId]?.currency,
-                        useAccountIcon: accounts[t.row.accountUseId]?.icon,
-                        hasUseAccount: accounts[t.row.accountUseId] != null,
-                        base: base,
-                        cols: cols,
-                        phone: phone,
-                        accountIcon: accounts[t.row.accountCountId]?.icon,
-                        hasAccount: accounts[t.row.accountCountId] != null,
-                        indent: tileIndent,
-                      );
-                    },
+                        ),
+                      // Group headers stay at the top while their group
+                      // scrolls (day, then the action below it), so the list
+                      // always shows which group the rows belong to.
+                      ..._stickySlivers(
+                        _entryTree(entries, singleLevelDates: grouped && !nestedMode),
+                        buildEntry,
+                      ),
+                      const SliverPadding(padding: EdgeInsets.only(bottom: 88)),
+                    ],
                   ),
           ),
         ],
@@ -1510,25 +1612,120 @@ class _TransactionsViewState extends ConsumerState<_TransactionsView>
     }),
     );
   }
+
 }
+
+/// One list header and what sits under it until the next header of the same
+/// or a higher level: rows and deeper headers.
+class _EntryNode {
+  _EntryNode(this.header, this.level);
+  final Object? header;
+  final int level;
+  final List<Object> children = [];
+}
+
+/// Nests the flat Transactions entries: a header opens a node that holds
+/// everything up to the next header of its level or above. Levels: a day group
+/// 0 and its actions 1 (Date, then action); a group 0 and its date headings 1
+/// (other groupings, by date); a date heading 0 (no grouping).
+List<Object> _entryTree(
+  List<Object> entries, {
+  required bool singleLevelDates,
+}) {
+  int? levelOf(Object e) => switch (e) {
+    _GroupEntry(:final nested) => nested ? 1 : 0,
+    DateTime() => singleLevelDates ? 1 : 0,
+    _ => null,
+  };
+  final roots = <Object>[];
+  final stack = <_EntryNode>[];
+  for (final e in entries) {
+    final level = levelOf(e);
+    if (level == null) {
+      (stack.isEmpty ? roots : stack.last.children).add(e);
+      continue;
+    }
+    while (stack.isNotEmpty && stack.last.level >= level) {
+      stack.removeLast();
+    }
+    final node = _EntryNode(e, level);
+    (stack.isEmpty ? roots : stack.last.children).add(node);
+    stack.add(node);
+  }
+  return roots;
+}
+
+/// Slivers for [_entryTree]: each node is a group whose header is pinned while
+/// the group is on screen (a nested header pins right under its parent's);
+/// runs of rows are lazy lists. A pinned header paints its window of the page
+/// background, so the rows scrolling under it stay hidden while it looks like
+/// the page itself.
+List<Widget> _stickySlivers(List<Object> items, Widget Function(Object) build) {
+  final out = <Widget>[];
+  final run = <Object>[];
+  void flush() {
+    if (run.isEmpty) return;
+    final rows = List<Object>.of(run);
+    run.clear();
+    out.add(
+      SliverList.builder(
+        itemCount: rows.length,
+        itemBuilder: (_, i) => build(rows[i]),
+      ),
+    );
+  }
+
+  for (final item in items) {
+    if (item is! _EntryNode) {
+      run.add(item);
+      continue;
+    }
+    flush();
+    out.add(
+      SliverMainAxisGroup(
+        slivers: [
+          PinnedHeaderSliver(
+            child: GlassSurface(
+              radius: 0,
+              shadow: false,
+              windowOnly: true,
+              child: build(item.header!),
+            ),
+          ),
+          ..._stickySlivers(item.children, build),
+        ],
+      ),
+    );
+  }
+  flush();
+  return out;
+}
+
 
 /// Which of the three values (counting, interactional, main) are shown.
 class _TxCols {
-  const _TxCols(this.counting, this.interact, this.main);
+  const _TxCols(this.counting, this.interact, this.main, {this.rates = false});
 
   final bool counting;
   final bool interact;
   final bool main;
+
+  /// The two rate columns (count, use) left of Categories: wide windows only.
+  final bool rates;
+
+  /// Width of the rate columns together (0 when hidden).
+  double get ratesWidth => rates ? 2 * _kTxRateW : 0;
 
   @override
   bool operator ==(Object other) =>
       other is _TxCols &&
       other.counting == counting &&
       other.interact == interact &&
-      other.main == main;
+      other.main == main &&
+      other.rates == rates;
 
   @override
-  int get hashCode => Object.hash(counting, interact, main);
+  int get hashCode => Object.hash(counting, interact, main, rates);
 }
 
 /// Plan and fact of the period for the categories of the filtered list.
@@ -1545,6 +1742,11 @@ const double _kTxColW = 176;
 /// Width of the clickable Categories column on a wide window.
 const double _kTxCatW = 180;
 
+/// Width of one rate column (count / use), and the window width from which
+/// they are shown (the name column keeps ~300 px).
+const double _kTxRateW = 76;
+const double _kTxRatesMinWidth = 1250;
+
 /// A group header row of the Transactions list.
 class _GroupEntry {
   const _GroupEntry(
@@ -1556,7 +1758,11 @@ class _GroupEntry {
     this.isDay = false,
     this.nested = false,
     this.actionId,
+    this.drop,
   });
+
+  /// What dropping a transaction on this header does (null = not a target).
+  final TxDrop? drop;
 
   final TxGroup group;
   final TxTotals totals;
@@ -1767,7 +1973,7 @@ class _WideGroupRow extends StatelessWidget {
           ),
         ),
         if (showTotals) ...[
-          const SizedBox(width: 8 + _kTxCatW),
+          SizedBox(width: 8 + cols.ratesWidth + _kTxCatW),
           _SumCells(
             totals: totals,
             cols: cols,
@@ -2052,7 +2258,7 @@ class _TotalsBlock extends StatelessWidget {
           ),
         ),
         if (showTotals) ...[
-          const SizedBox(width: 8 + _kTxCatW),
+          SizedBox(width: 8 + cols.ratesWidth + _kTxCatW),
           _SumCells(
             totals: totals,
             cols: cols,
@@ -2077,12 +2283,40 @@ class _TxColumnsHeader extends StatelessWidget {
       width: _kTxColW,
       child: Align(alignment: Alignment.centerRight, child: TxValueIcon(v)),
     );
+    final small = TextStyle(
+      fontSize: 12,
+      color: Theme.of(context).colorScheme.onSurfaceVariant,
+    );
+    // "Rate" + the value's icon (count / use), right-aligned over the numbers.
+    Widget rateCell(TxValue v, String key) => SizedBox(
+      key: ValueKey(key),
+      width: _kTxRateW,
+      child: Padding(
+        padding: const EdgeInsets.only(right: 12),
+        // Shrinks rather than overflows when the font is wider than usual.
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerRight,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text('Rate ', style: small),
+              TxValueIcon(v),
+            ],
+          ),
+        ),
+      ),
+    );
     return Padding(
       // The tile's card margin (12) + its inner right padding (16).
       padding: const EdgeInsets.fromLTRB(28, 4, 28, 0),
       child: Row(
         children: [
           const Spacer(),
+          if (cols.rates) ...[
+            rateCell(TxValue.counting, 'tx-col-rate-count'),
+            rateCell(TxValue.interactional, 'tx-col-rate-use'),
+          ],
           SizedBox(
             width: _kTxCatW,
             child: Text(
@@ -2148,6 +2382,21 @@ class _TransactionTile extends ConsumerWidget {
     final detail = t.isAmount
         ? null
         : '${budgetNumber(t.quantity)} × ${budgetNumber(t.unitPrice)}';
+    // A stored rate (count / use) in its own column; "—" = none.
+    Widget rateCell(double? rate, String key) => SizedBox(
+      width: _kTxRateW,
+      child: Padding(
+        padding: const EdgeInsets.only(right: 12),
+        child: Text(
+          rate == null || !(rate > 0) ? '—' : budgetNumber(rate),
+          key: ValueKey(key),
+          textAlign: TextAlign.right,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
+        ),
+      ),
+    );
     // Urgency of the related action: the tile takes its colour from the scale
     // (white when that action has no direction; plain without an action), and
     // the number + open button sit on the action's header.
@@ -2349,6 +2598,10 @@ class _TransactionTile extends ConsumerWidget {
                     ),
                   ),
                   const SizedBox(width: 8),
+                  if (!phone && cols.rates) ...[
+                    rateCell(t.rateCount, 'tx-rate-count-${t.id}'),
+                    rateCell(t.rateInteract, 'tx-rate-use-${t.id}'),
+                  ],
                   if (!phone) SizedBox(width: _kTxCatW, child: Align(
                     alignment: Alignment.centerLeft,
                     child: categoryWidget,
@@ -2742,4 +2995,108 @@ Widget _phoneAccountCard(
       ),
     ),
   );
+}
+
+/// A transaction row that can be dragged onto another group: press and drag
+/// with the mouse, long-press on a phone (a plain tap still opens it). Near
+/// the top or bottom edge of the list the list scrolls, so far groups can be
+/// reached.
+class _TxDragSource extends StatelessWidget {
+  const _TxDragSource({
+    required this.txId,
+    required this.label,
+    required this.phone,
+    required this.child,
+  });
+
+  final String txId;
+  final String label;
+  final bool phone;
+  final Widget child;
+
+  static const _edge = 56.0;
+  static const _step = 14.0;
+
+  void _autoScroll(BuildContext context, DragUpdateDetails d) {
+    final scrollable = Scrollable.maybeOf(context);
+    final box = scrollable?.context.findRenderObject();
+    if (scrollable == null || box is! RenderBox || !box.attached) return;
+    final top = box.localToGlobal(Offset.zero).dy;
+    final bottom = top + box.size.height;
+    final y = d.globalPosition.dy;
+    final pos = scrollable.position;
+    double? to;
+    if (y < top + _edge) to = pos.pixels - _step;
+    if (y > bottom - _edge) to = pos.pixels + _step;
+    if (to == null) return;
+    pos.jumpTo(to.clamp(pos.minScrollExtent, pos.maxScrollExtent));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final feedback = Material(
+      elevation: 6,
+      borderRadius: BorderRadius.circular(12),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: Text(label, style: const TextStyle(fontSize: 14)),
+      ),
+    );
+    final ghost = Opacity(opacity: 0.4, child: child);
+    void onUpdate(DragUpdateDetails d) => _autoScroll(context, d);
+    return phone
+        ? LongPressDraggable<String>(
+            key: ValueKey('budget-tx-drag-$txId'),
+            data: txId,
+            feedback: feedback,
+            childWhenDragging: ghost,
+            onDragUpdate: onUpdate,
+            child: child,
+          )
+        : Draggable<String>(
+            key: ValueKey('budget-tx-drag-$txId'),
+            data: txId,
+            feedback: feedback,
+            childWhenDragging: ghost,
+            onDragUpdate: onUpdate,
+            child: child,
+          );
+  }
+}
+
+/// A group header or a row of that group, as a drop target: it lights up
+/// while a transaction it can take is over it ([accepts]: the move changes
+/// something) and hands it to [onDrop].
+class _TxDropZone extends StatelessWidget {
+  const _TxDropZone({
+    required this.drop,
+    required this.accepts,
+    required this.onDrop,
+    required this.child,
+  });
+
+  final TxDrop drop;
+  final bool Function(String txId) accepts;
+  final void Function(String txId) onDrop;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return DragTarget<String>(
+      onWillAcceptWithDetails: (d) => accepts(d.data),
+      onAcceptWithDetails: (d) => onDrop(d.data),
+      builder: (context, candidates, _) => candidates.isEmpty
+          ? child
+          : DecoratedBox(
+              position: DecorationPosition.foreground,
+              decoration: BoxDecoration(
+                color: scheme.primary.withValues(alpha: 0.10),
+                border: Border.all(color: scheme.primary, width: 2),
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: child,
+            ),
+    );
+  }
 }

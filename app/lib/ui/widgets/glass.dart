@@ -327,6 +327,7 @@ class GlassSurface extends SingleChildRenderObjectWidget {
     this.strength = 1,
     this.shadow = true,
     this.blurWindow = true,
+    this.windowOnly = false,
   });
 
   final double radius;
@@ -339,6 +340,11 @@ class GlassSurface extends SingleChildRenderObjectWidget {
   /// or animated (mindmap nodes): there the blur could not stay aligned.
   final bool blurWindow;
 
+  /// Paint ONLY the page-background window (no fill, edge or shadow): the
+  /// surface then looks exactly like the page behind it, but still hides what
+  /// scrolls underneath (sticky list headers).
+  final bool windowOnly;
+
   @override
   RenderObject createRenderObject(BuildContext context) {
     final route = ModalRoute.of(context);
@@ -349,6 +355,7 @@ class GlassSurface extends SingleChildRenderObjectWidget {
       strength: strength,
       shadow: shadow,
       blurWindow: blurWindow,
+      windowOnly: windowOnly,
       routeAnimation: route?.animation,
       routeSecondaryAnimation: route?.secondaryAnimation,
     );
@@ -368,7 +375,8 @@ class GlassSurface extends SingleChildRenderObjectWidget {
       ..radius = radius
       ..strength = strength
       ..shadow = shadow
-      ..blurWindow = blurWindow;
+      ..blurWindow = blurWindow
+      ..windowOnly = windowOnly;
   }
 }
 
@@ -380,6 +388,7 @@ class RenderGlassSurface extends RenderProxyBox {
     required double strength,
     required bool shadow,
     required bool blurWindow,
+    bool windowOnly = false,
     Animation<double>? routeAnimation,
     Animation<double>? routeSecondaryAnimation,
   }) : _tokens = tokens,
@@ -388,6 +397,7 @@ class RenderGlassSurface extends RenderProxyBox {
        _strength = strength,
        _shadow = shadow,
        _blurWindow = blurWindow,
+       _windowOnly = windowOnly,
        _routeAnimation = routeAnimation,
        _routeSecondary = routeSecondaryAnimation;
 
@@ -456,6 +466,13 @@ class RenderGlassSurface extends RenderProxyBox {
     markNeedsPaint();
   }
 
+  bool _windowOnly;
+  set windowOnly(bool v) {
+    if (v == _windowOnly) return;
+    _windowOnly = v;
+    markNeedsPaint();
+  }
+
   set strength(double v) {
     if (v == _strength) return;
     _strength = v;
@@ -481,7 +498,7 @@ class RenderGlassSurface extends RenderProxyBox {
     final rrect = RRect.fromRectAndRadius(rect, Radius.circular(_radius));
     final t = _tokens;
 
-    if (_shadow) {
+    if (_shadow && !_windowOnly) {
       // A cheap soft shadow: a few fading rings just outside the edge. (A
       // blurred mask + inverse clip path per surface was a large part of the
       // frame cost, and the raster thread redraws every surface every frame.)
@@ -522,15 +539,17 @@ class RenderGlassSurface extends RenderProxyBox {
         ..restore();
     }
 
-    final fill = t.fill.withValues(alpha: math.min(1, t.fill.a * _strength));
-    canvas.drawRRect(rrect, Paint()..color = fill);
-    canvas.drawRRect(
-      rrect.deflate(0.6),
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.2
-        ..color = t.border,
-    );
+    if (!_windowOnly) {
+      final fill = t.fill.withValues(alpha: math.min(1, t.fill.a * _strength));
+      canvas.drawRRect(rrect, Paint()..color = fill);
+      canvas.drawRRect(
+        rrect.deflate(0.6),
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.2
+          ..color = t.border,
+      );
+    }
 
     super.paint(context, offset);
   }

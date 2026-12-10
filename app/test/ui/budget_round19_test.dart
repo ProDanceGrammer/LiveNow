@@ -188,6 +188,37 @@ void main() {
       await unmount(tester);
     });
 
+    testWidgets('a NEW category can get sub-categories: the first + saves it, '
+        'the pick moves under it', (tester) async {
+      await pump(tester, tab: 'Categories');
+      final ctx = tester.element(find.byType(Scaffold).first);
+      BudgetCategoryDialog.show(ctx);
+      await settle(tester);
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('Sub-categories'), findsOneWidget);
+      await tester.enterText(
+        find.byKey(const ValueKey('category-name')),
+        'Groceries',
+      );
+      await tester.tap(find.byKey(const ValueKey('category-add-sub')));
+      await settle(tester);
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(ValueKey('pick-category-$catFood')),
+          matching: find.text('Food'),
+        ),
+      );
+      await settle(tester);
+      final all = (await tester.runAsync(
+        () => db.select(db.budgetCategoriesTable).get(),
+      ))!;
+      final groceries = all.singleWhere((c) => c.name == 'Groceries');
+      expect(all.singleWhere((c) => c.id == catFood).parentId, groceries.id);
+      // The block lists it at once.
+      expect(find.byKey(ValueKey('category-sub-$catFood')), findsOneWidget);
+      await unmount(tester);
+    });
+
     testWidgets('sub-categories are separate bordered blocks', (tester) async {
       await pump(tester, tab: 'Categories');
       await openCategory(tester, catRent);

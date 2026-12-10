@@ -96,20 +96,30 @@ typedef _Entry = ({
   String text,
 });
 
+class _Line {
+  _Entry? entry;
+  int lastSeq = 0;
+  String lastRest = '';
+}
+
 /// Builds the checklist from the actions of the previous working day (already
 /// restricted to finished, timed ones). An action is kept when it has at least
 /// one tag and, if [codes] is not empty, one of its tags matches a code.
-/// Runs of a chain (`[#1]`, `[#2]`... with the same normalized tag list) are
-/// one line, written from the NEWEST run's name; names without `[#n]` are
+/// Runs of a chain (`[#1]`, `[#2]`...: `[#1]` starts a line, `[#n]` joins an
+/// open chain with the same normalized tag list whose last run was `[#n-1]`,
+/// preferring the same text) are one line, written from the NEWEST run's name; names without `[#n]` are
 /// shown once per base name, at the earliest start. Groups are keyed by the
 /// normalized first tag and shown in the newest spelling.
 DiaryResult buildDiary(Iterable<DiaryAction> actions, List<String> codes) {
   final sorted = actions.toList()
     ..sort((a, b) => a.startAt.compareTo(b.startAt));
   final matched = <String>[];
-  // Insertion order = first appearance; a chain run replaces its entry's
+  // Insertion order = first appearance; a chain run replaces its line's
   // content (newer name) but keeps the position.
-  final lines = <String, _Entry?>{};
+  final lines = <_Line>[];
+  final byName = <String>{};
+  // Open chains per normalized tag list (see the doc above).
+  final chains = <String, List<_Line>>{};
   for (final a in sorted) {
     final (seq, base) = parseSequencePrefix(a.name);
     final parts = splitTags(base);
@@ -119,16 +129,13 @@ DiaryResult buildDiary(Iterable<DiaryAction> actions, List<String> codes) {
       continue;
     }
     matched.add(a.id);
-    final dedupeKey = seq == null
-        ? 'name|${base.trim().toLowerCase()}'
-        : 'chain|${parts.tags.map(normalizeTag).join('|')}';
-    if (seq == null && lines.containsKey(dedupeKey)) continue;
+    if (seq == null && !byName.add(base.trim().toLowerCase())) continue;
 
     final groupTag = '[${parts.tags.first}]';
     final subTags = [for (final t in parts.tags.skip(1)) '[$t]'];
     final sentence = parts.rest.isEmpty ? '' : _pastSentence(parts.rest);
     final text = [...subTags, if (sentence.isNotEmpty) sentence].join(' ');
-    lines[dedupeKey] = text.isEmpty
+    final entry = text.isEmpty
         ? null
         : (
             groupNorm: normalizeTag(parts.tags.first),
@@ -137,10 +144,39 @@ DiaryResult buildDiary(Iterable<DiaryAction> actions, List<String> codes) {
             at: a.startAt,
             text: text,
           );
+
+    if (seq == null) {
+      lines.add(_Line()..entry = entry);
+      continue;
+    }
+    final tagKey = parts.tags.map(normalizeTag).join('|');
+    final restNorm = parts.rest.toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+    final open = chains.putIfAbsent(tagKey, () => []);
+    _Line? target;
+    if (seq > 1) {
+      // Prefer the same text; among equals the most recent open chain.
+      final fitting = open.where((l) => l.lastSeq == seq - 1).toList();
+      final same = fitting.where((l) => l.lastRest == restNorm);
+      if (same.isNotEmpty) {
+        target = same.last;
+      } else if (fitting.isNotEmpty) {
+        target = fitting.last;
+      }
+    }
+    if (target == null) {
+      target = _Line();
+      lines.add(target);
+      open.add(target);
+    }
+    target
+      ..entry = entry
+      ..lastSeq = seq
+      ..lastRest = restNorm;
   }
   final groups = <String, List<_Entry>>{};
   final shownTag = <String, ({String tag, DateTime at})>{};
-  for (final e in lines.values) {
+  for (final line in lines) {
+    final e = line.entry;
     if (e == null) continue;
     groups.putIfAbsent(e.groupNorm, () => []).add(e);
     final cur = shownTag[e.groupNorm];

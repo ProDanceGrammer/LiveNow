@@ -104,6 +104,47 @@ void main() {
       expect(result.matchedIds, ['1', '2', '3']);
     });
 
+    test('different tasks with the same tags stay separate lines', () {
+      final result = buildDiary([
+        _a('1', '[#1] [A:Tag1] [B:Tag2] process 1', 9),
+        _a('2', '[#2] [A:Tag1] [B:Tag2] process 1', 10),
+        _a('3', '[#1] [A:Tag1] [B:Tag2] process 2', 11),
+        _a('4', '[#1] [A:Tag3] [B:Tag4] process 1', 12),
+        _a('5', '[#2] [A:Tag3] [B:Tag4] process 1', 13),
+        _a('6', '[#1] [A:Tag3] [B:Tag4] process 2', 14),
+      ], const []);
+      expect([for (final g in result.groups) g.tag], ['[A:Tag1]', '[A:Tag3]']);
+      expect([for (final i in result.groups[0].items) i.text], [
+        '[B:Tag2] processed 1.',
+        '[B:Tag2] processed 2.',
+      ]);
+      expect([for (final i in result.groups[1].items) i.text], [
+        '[B:Tag4] processed 1.',
+        '[B:Tag4] processed 2.',
+      ]);
+      expect(result.matchedIds.length, 6);
+    });
+
+    test('interleaved runs: [#2] joins the chain with the same text', () {
+      final result = buildDiary([
+        _a('1', '[#1] [A:T] [B:U] check p1', 9),
+        _a('2', '[#1] [A:T] [B:U] check p2', 10),
+        _a('3', '[#2] [A:T] [B:U] check p1', 11),
+      ], const []);
+      expect([for (final i in result.groups.single.items) i.text], [
+        '[B:U] checked p2.',
+        '[B:U] checked p1.',
+      ]);
+    });
+
+    test('a window starting at [#3] is one line', () {
+      final result = buildDiary([
+        _a('1', '[#3] [A:T] Check thing', 9),
+        _a('2', '[#4] [A:T] Check thing', 10),
+      ], const []);
+      expect(result.groups.single.items.length, 1);
+    });
+
     test('group key ignores case and spaces; other values are other groups', () {
       final result = buildDiary([
         _a('1', '[KBT:CS-12] First', 9),

@@ -483,4 +483,95 @@ void main() {
       await unmount(tester);
     });
   });
+
+  group('copy keeps only what was selected', () {
+    Future<void> shiftCtrlV(WidgetTester tester) async {
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.control);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shift);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shift);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.control);
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 30)),
+      );
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+
+    List<Node> tree() => [
+      todoListNode(
+        checked: false,
+        text: 'parent row',
+        children: [
+          todoListNode(checked: true, text: 'child one'),
+          todoListNode(checked: false, text: 'child two'),
+        ],
+      ),
+      paragraphNode(text: 'target'),
+    ];
+
+    testWidgets('one word in a row with children: only the word, both pastes', (
+      tester,
+    ) async {
+      final state = await pumpEditor(tester, tree());
+      final ed = state.editorState;
+      ed.selection = Selection(
+        start: Position(path: [0], offset: 0),
+        end: Position(path: [0], offset: 6),
+      );
+      await tester.pump();
+      await ctrl(tester, LogicalKeyboardKey.keyC);
+      expect(clip, 'parent');
+
+      ed.selection = Selection.collapsed(Position(path: [1], offset: 6));
+      await tester.pump();
+      await ctrl(tester, LogicalKeyboardKey.keyV);
+      expect(dump(ed.document.root.children[1]), 'paragraph:targetparent');
+      expect(ed.document.root.children, hasLength(2));
+
+      ed.selection = Selection.collapsed(Position(path: [1], offset: 0));
+      await tester.pump();
+      await shiftCtrlV(tester);
+      expect(dump(ed.document.root.children[1]), 'paragraph:parenttargetparent');
+      expect(ed.document.root.children, hasLength(2));
+      await unmount(tester);
+    });
+
+    testWidgets('a whole single line copies its text only', (tester) async {
+      final state = await pumpEditor(tester, tree());
+      final ed = state.editorState;
+      ed.selection = Selection(
+        start: Position(path: [0], offset: 0),
+        end: Position(path: [0], offset: 10),
+      );
+      await tester.pump();
+      await ctrl(tester, LogicalKeyboardKey.keyC);
+      expect(clip, 'parent row');
+      await unmount(tester);
+    });
+
+    testWidgets('two of three rows: exactly those, tick and nesting kept', (
+      tester,
+    ) async {
+      final state = await pumpEditor(tester, tree());
+      final ed = state.editorState;
+      ed.selection = Selection(
+        start: Position(path: [0], offset: 0),
+        end: Position(path: [0, 0], offset: 9),
+      );
+      await tester.pump();
+      await ctrl(tester, LogicalKeyboardKey.keyC);
+
+      ed.selection = Selection.collapsed(Position(path: [1], offset: 0));
+      await tester.pump();
+      await ctrl(tester, LogicalKeyboardKey.keyV);
+      final pasted = ed.document.root.children;
+      expect(
+        pasted.map(dump).join(' | '),
+        'todo_list:parent row[todo_list!:child one, todo_list:child two] | '
+        'paragraph:target | todo_list:parent row[todo_list!:child one]',
+        reason: 'the pasted copy has no "child two"; the original keeps it',
+      );
+      await unmount(tester);
+    });
+  });
 }

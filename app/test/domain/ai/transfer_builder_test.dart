@@ -3,11 +3,15 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:livenow/data/database.dart';
 import 'package:livenow/domain/ai/transfer_builder.dart';
 import 'package:livenow/domain/budget_service.dart';
+import 'package:livenow/domain/postpone_rules.dart';
 
 void main() {
   late AppDatabase db;
   late BudgetService budget;
   late TransferBuilder transfers;
+
+  // defaultRate reads the app-zone day (localDayStart): needs the tz database.
+  setUpAll(initPostponeTimeZoneData);
 
   setUp(() {
     db = AppDatabase.forTesting(
