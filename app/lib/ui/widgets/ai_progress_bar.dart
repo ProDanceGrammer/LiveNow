@@ -118,9 +118,11 @@ class _AiProgressBarState extends ConsumerState<AiProgressBar> {
     // hub…", "Sending your answer…") has no bar and nothing to tick.
     _ticking(pct != null);
     final style = Theme.of(context).textTheme.bodySmall;
-    final leftText = left == null
-        ? null
-        : (left.inSeconds <= 0 ? 'almost done' : 'about ${_clock(left)} left');
+    // "37% · about 1:20 left": the share done and the time still expected.
+    final leftText = [
+      if (pct != null) '${pct.floor()}%',
+      if (left != null) left.inSeconds <= 0 ? 'almost done' : 'about ${_clock(left)} left',
+    ].join(' · ');
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 900),
@@ -141,19 +143,21 @@ class _AiProgressBarState extends ConsumerState<AiProgressBar> {
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),
-                  if (leftText != null) ...[
+                  if (leftText.isNotEmpty) ...[
                     const SizedBox(width: 8),
                     Text(leftText, key: const ValueKey('ai-progress-left'), style: style),
                   ],
                 ],
               ),
-              if (pct != null) ...[
+              // A reported step moves the bar; while the user's answer is on
+              // its way to the hub the bar runs without a value (the tap was seen).
+              if (pct != null || picked.sending) ...[
                 const SizedBox(height: 4),
                 ClipRRect(
                   borderRadius: BorderRadius.circular(2),
                   child: LinearProgressIndicator(
                     key: const ValueKey('ai-progress-indicator'),
-                    value: (pct / 100).clamp(0.0, 1.0),
+                    value: pct == null ? null : (pct / 100).clamp(0.0, 1.0),
                     minHeight: 3,
                   ),
                 ),

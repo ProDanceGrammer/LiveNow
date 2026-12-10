@@ -657,20 +657,31 @@ class AiJobRunner {
   // ===========================================================================
 
   /// Saves the draft, refreshes the question card and chooses the next state:
-  /// ask, wait for Confirm (draft-first), or commit.
-  Future<void> _evaluate(AiJob job, DraftBuild b) async {
+  /// ask, wait for Confirm (draft-first), or commit. [confirmId] = the Confirm
+  /// row this run is answering (null: no Confirm came with it).
+  Future<void> _evaluate(AiJob job, DraftBuild b, {String? confirmId}) async {
     await _step(job, JobSteps.checks);
     final d = b.card;
     final open = b.questions.isNotEmpty;
     final pending = d.pendingLines.isNotEmpty;
     final sum = d.sum;
-    final sumBad = pending && sum != null && !sum.ok;
-    if (sumBad) d.confirmed = false;
+    final sumBad = d.sumBlocks;
+    if (sumBad) {
+      // Nothing is written: the card offers Confirm again (see confirmBlocked).
+      d.confirmed = false;
+      d.userConfirmed = false;
+    }
     await _saveDraft(job, d);
     await _syncQuestions(job, b.questions);
-    await _sumMessage(job, d, sumBad);
+    await _sumMessage(
+      job,
+      d,
+      sumBad,
+      accepted: pending && sum != null && !sum.ok && d.mismatchAccepted,
+    );
 
     if (sumBad) {
+      if (confirmId != null) await _confirmBlockedMessage(job, d, confirmId);
       await _wait(job, open);
       return;
     }
@@ -743,9 +754,27 @@ class AiJobRunner {
     );
   }
 
-  Future<void> _sumMessage(AiJob job, DraftCard d, bool bad) async {
+  Future<void> _sumMessage(
+    AiJob job,
+    DraftCard d,
+    bool bad, {
+    bool accepted = false,
+  }) async {
     final id = deriveId(job.id, 'error-sum');
-    if (bad) {
+    if (accepted) {
+      final s = d.sum!;
+      await _putMessage(
+        id,
+        job,
+        role: AiRole.assistant,
+        kind: AiMessageKind.text,
+        body: s.expected == null
+            ? 'Суму чека не прочитано: записую рядки як є (ви підтвердили).'
+            : 'Записую з розбіжністю (ви підтвердили): рядки дають '
+                  '${fmtMoney(s.linesSum)}, у чеку ${fmtMoney(s.expected!)} '
+                  '(різниця ${fmtMoney(s.difference)}).',
+      );
+    } else if (bad) {
       final s = d.sum!;
       final text = s.expected == null
           ? 'Не вдалося прочитати суму чека: нічого не записано.'
@@ -770,6 +799,25 @@ class AiJobRunner {
     }
   }
 
+  /// A Confirm the sum check stopped: a NEW message (one per Confirm row), so
+  /// the chat shows that the tap was seen and why nothing was written.
+  Future<void> _confirmBlockedMessage(AiJob job, DraftCard d, String confirmId) async {
+    final s = d.sum!;
+    final why = s.expected == null
+        ? 'суму чека не прочитано'
+        : 'рядки дають ${fmtMoney(s.linesSum)}, у чеку ${fmtMoney(s.expected!)} '
+              '(різниця ${fmtMoney(s.difference)})';
+    await _putMessage(
+      deriveId(job.id, 'confirm-blocked|$confirmId'),
+      job,
+      role: AiRole.assistant,
+      kind: AiMessageKind.error,
+      body: 'Не записано: $why. Додайте пропущений рядок або виправте суми; '
+          'щоб записати як є, натисніть Confirm ще раз і підтвердьте збереження '
+          'з розбіжністю (потрібна нова версія застосунку).',
+    );
+  }
+
   // ===========================================================================
   // Resume (waiting job with new input)
   // ===========================================================================
@@ -783,6 +831,7 @@ class AiJobRunner {
     await _step(job, JobSteps.apply);
 
     var userConfirmed = false;
+    String? confirmId;
     for (final m in await _pendingMessages(job, d)) {
       d.handled = [...d.handled, m.id];
       if (m.kind != AiMessageKind.confirm) continue;
@@ -793,6 +842,8 @@ class AiJobRunner {
         return;
       }
       userConfirmed = true;
+      confirmId = m.id;
+      if (decision.acceptMismatch) d.overrides[DraftCard.acceptMismatchKey] = true;
       if (decision.added.isNotEmpty) {
         // Replaces (not appends): the card sends its full list each time.
         d.overrides['added'] = [for (final a in decision.added) a.toJson()];
@@ -852,7 +903,7 @@ class AiJobRunner {
         body: 'Спочатку дайте відповідь на питання, потім я запишу чек.',
       );
     }
-    await _evaluate(job, b);
+    await _evaluate(job, b, confirmId: confirmId);
   }
 
   Future<void> _rejectJob(AiJob job, DraftCard d) async {
@@ -1188,7 +1239,8 @@ class AiJobRunner {
         transactions: planned,
         newCategories: newCats,
         moves: moves,
-        expectedTotal: everything ? d.sum?.expected : null,
+        // The user accepted a mismatch: the printed total is not enforced.
+        expectedTotal: everything && !d.mismatchAccepted ? d.sum?.expected : null,
       );
       if (!result.ok) {
         return [for (final e in result.errors) '${e.code}: ${e.message}'].join('\n');

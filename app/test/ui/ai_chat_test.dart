@@ -493,6 +493,11 @@ void main() {
     expect(find.byKey(const ValueKey('ai-progress-bar')), findsOneWidget);
     expect(find.text('Matching categories · 2/5'), findsOneWidget);
     expect(find.textContaining('about 1:'), findsOneWidget);
+    // The share done is shown next to the time left ("20% · about 1:30 left").
+    expect(
+      tester.widget<Text>(find.byKey(const ValueKey('ai-progress-left'))).data,
+      matches(RegExp(r'^\d+% · about \d+:\d\d left$')),
+    );
 
     // The job waits for the user, who answers: nothing from the hub yet.
     await tester.runAsync(() async {
@@ -510,6 +515,11 @@ void main() {
     );
     await settle(tester);
     expect(find.text('Sending your answer…'), findsOneWidget);
+    // Before the hub reports a step the bar runs without a value: the tap was seen.
+    expect(
+      tester.widget<LinearProgressIndicator>(find.byKey(const ValueKey('ai-progress-indicator'))).value,
+      isNull,
+    );
 
     // The hub picks it up: its row sits far above, the pinned line still moves.
     // One write per runAsync: a second write in the same call waits behind the
@@ -620,6 +630,113 @@ void main() {
     expect(find.byKey(const ValueKey('ai-draft-confirm')), findsNothing);
   });
 
+  /// [draftJson] whose lines (120) miss 111.79 of the printed 231.79.
+  Map<String, Object?> shortDraft([Map<String, Object?> extra = const {}]) => {
+    ...draftJson,
+    'sum': {'lines_sum': 120, 'expected': 231.79, 'difference': -111.79, 'ok': false},
+    ...extra,
+  };
+
+  Future<List<ConfirmDecision>> sentDecisions(WidgetTester tester) async {
+    final rows = (await tester.runAsync(
+      () => (db.select(db.aiMessagesTable)
+            ..where((t) => t.kind.equals(AiMessageKind.confirm)))
+          .get(),
+    ))!;
+    return [
+      for (final r in rows)
+        ConfirmDecision.fromJson(jsonDecode(r.contentJson) as Map<String, dynamic>),
+    ];
+  }
+
+  uiTest('Confirm with a total mismatch asks first: Cancel sends nothing, Save anyway '
+      'sends accept_mismatch', (tester) async {
+    await mount(
+      tester,
+      AiChatScreenForTest.of(() => thread),
+      seed: () async {
+        final job = await insertJob(AiJobState.draftReady, AiStage.waiting);
+        await insertMessage(kind: AiMessageKind.draft, json: shortDraft(), jobId: job);
+      },
+    );
+    await tester.tap(find.byKey(const ValueKey('ai-draft-confirm')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('ai-mismatch-dialog')), findsOneWidget);
+    expect(find.textContaining('We expect more lines'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('ai-mismatch-cancel')));
+    await tester.pumpAndSettle();
+    expect(await sentDecisions(tester), isEmpty);
+    expect(find.byKey(const ValueKey('ai-draft-confirm')), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('ai-draft-confirm')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('ai-mismatch-save')));
+    // Sent: "Sending your answer…" runs its bar, so no pumpAndSettle from here.
+    await tester.pump();
+    await settle(tester);
+    final sent = await sentDecisions(tester);
+    expect(sent, hasLength(1));
+    expect(sent.single.acceptMismatch, isTrue);
+  });
+
+  uiTest('Confirm with a total mismatch: "Add as a line" adds the missing amount and '
+      'sends nothing yet; then the totals match and Confirm asks nothing', (tester) async {
+    await mount(
+      tester,
+      AiChatScreenForTest.of(() => thread),
+      seed: () async {
+        final job = await insertJob(AiJobState.draftReady, AiStage.waiting);
+        await insertMessage(kind: AiMessageKind.draft, json: shortDraft(), jobId: job);
+      },
+    );
+    await tester.tap(find.byKey(const ValueKey('ai-draft-confirm')));
+    await tester.pumpAndSettle();
+    expect(find.text('Add 111.79 TRY as a line'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('ai-mismatch-add')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('ai-draft-added-0')), findsOneWidget);
+    expect(await sentDecisions(tester), isEmpty);
+
+    await tester.tap(find.byKey(const ValueKey('ai-draft-confirm')));
+    await tester.pump();
+    await settle(tester);
+    expect(find.byKey(const ValueKey('ai-mismatch-dialog')), findsNothing);
+    final sent = await sentDecisions(tester);
+    expect(sent, hasLength(1));
+    expect(sent.single.acceptMismatch, isFalse);
+    expect(sent.single.added.single.amount, closeTo(111.79, 1e-9));
+  });
+
+  uiTest('a Confirm the hub could not write (sum mismatch) reopens the card', (tester) async {
+    await mount(
+      tester,
+      AiChatScreenForTest.of(() => thread),
+      seed: () async {
+        final job = await insertJob(AiJobState.draftReady, AiStage.waiting);
+        final draft = await insertMessage(kind: AiMessageKind.draft, json: shortDraft(), jobId: job);
+        final confirm = await insertMessage(
+          kind: AiMessageKind.confirm,
+          role: AiRole.user,
+          body: 'Confirm',
+          jobId: job,
+          json: ConfirmDecision(draftMessageId: draft, confirm: true).toJson(),
+        );
+        // What an older hub left: the Confirm handled, its flags still set.
+        await (db.update(db.aiMessagesTable)..where((t) => t.id.equals(draft))).write(
+          AiMessagesTableCompanion(
+            contentJson: Value(jsonEncode(shortDraft({
+              'handled': [confirm],
+              'confirmed': false,
+              'user_confirmed': true,
+            }))),
+          ),
+        );
+      },
+    );
+    expect(find.byKey(const ValueKey('ai-draft-confirm')), findsOneWidget);
+    expect(find.text('Confirmed'), findsNothing);
+  });
+
   uiTest('draft card: delete a misread line (undo, delete again), add a line, Confirm sends both', (
     tester,
   ) async {
@@ -668,7 +785,13 @@ void main() {
     expect(find.byKey(const ValueKey('ai-draft-added-0')), findsOneWidget);
     expect(find.text('Lines 120.50 of 120 TRY'), findsOneWidget);
 
+    // 120.50 of 120: Confirm asks first; the user saves anyway.
     await tester.tap(find.byKey(const ValueKey('ai-draft-confirm')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('ai-mismatch-dialog')), findsOneWidget);
+    expect(find.byKey(const ValueKey('ai-mismatch-add')), findsNothing, reason: 'nothing is missing');
+    await tester.tap(find.byKey(const ValueKey('ai-mismatch-save')));
+    await tester.pump();
     await settle(tester);
     final row = (await tester.runAsync(
       () => (db.select(db.aiMessagesTable)..where((t) => t.kind.equals(AiMessageKind.confirm))).getSingle(),
@@ -679,6 +802,7 @@ void main() {
     expect(d.added.single.name, 'Cheese 200g');
     expect(d.added.single.amount, 60.5);
     expect(d.added.single.categoryId, catId);
+    expect(d.acceptMismatch, isTrue);
   });
 
   uiTest('a translated, suggested line shows the Ukrainian name, the printed one and badges', (

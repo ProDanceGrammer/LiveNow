@@ -10,7 +10,7 @@ import 'package:livenow/domain/ai/ai_job_runner.dart' show kModelProcessingLimit
 import 'package:livenow/data/ai/receipt_extractors.dart';
 import 'package:livenow/data/database.dart' show BudgetCategory;
 import 'package:livenow/domain/ai/ai_batch_service.dart';
-import 'package:livenow/domain/ai/ai_draft.dart' show kAddedLineBase;
+import 'package:livenow/domain/ai/ai_draft.dart' show DraftCard, kAddedLineBase;
 import 'package:livenow/domain/ai/ai_protocol.dart';
 import 'package:livenow/domain/ai/extracted_receipt.dart';
 import 'package:livenow/domain/ai/job_progress.dart';
@@ -774,6 +774,58 @@ void main() {
       expect(d.lines[5]['skipped'], isTrue);
       expect(d.lines.where((l) => l['committed'] == true).length, 5);
       expect((await env.transactions()).length, 5);
+    });
+
+    test('Confirm on a short receipt writes nothing, says so in a NEW message and '
+        'reopens the card; accepting the mismatch saves the lines as they are', () async {
+      await env.init();
+      await bazaarAction();
+      final jobId = await env.sendReceipt(receiptOf(e1Lines().take(4).toList(), total: 391.50));
+      await env.drain();
+      var d = await env.draft(jobId);
+      expect(d.sum['ok'], isFalse);
+
+      // A plain Confirm (an older app): blocked, but visibly.
+      final firstConfirm = await env.chat.confirmDraft(d.messageId);
+      await env.drain();
+      expect((await env.job(jobId)).state, AiJobState.draftReady);
+      expect(await env.transactions(), isEmpty);
+      final blocked = [
+        for (final m in await env.messages(jobId, AiMessageKind.error))
+          if (m.body.startsWith('Не записано')) m,
+      ];
+      expect(blocked, hasLength(1));
+      d = await env.draft(jobId);
+      var card = DraftCard.fromJson(d.json);
+      expect(card.confirmBlocked(firstConfirm), isTrue, reason: 'the card offers Confirm again');
+      expect(card.userConfirmed, isFalse);
+
+      // Confirm again, accepting the mismatch: the 4 lines are written.
+      final second = await env.chat.confirmDraft(d.messageId, acceptMismatch: true);
+      await env.drain();
+      expect((await env.job(jobId)).state, AiJobState.done);
+      expect((await env.transactions()).length, 4);
+      card = DraftCard.fromJson((await env.draft(jobId)).json);
+      expect(card.mismatchAccepted, isTrue);
+      expect(card.confirmBlocked(second), isFalse);
+      final notes = [
+        for (final m in await env.messages(jobId, AiMessageKind.text)) m.body,
+      ];
+      expect(notes.any((b) => b.startsWith('Записую з розбіжністю')), isTrue);
+      // Only the first Confirm produced a "not written" message.
+      expect(
+        [for (final m in await env.messages(jobId, AiMessageKind.error)) if (m.body.startsWith('Не записано')) m],
+        hasLength(1),
+      );
+    });
+
+    test('ConfirmDecision JSON: accept_mismatch round-trips and is absent by default', () async {
+      await env.init();
+      const plain = ConfirmDecision(draftMessageId: 'd', confirm: true);
+      expect(plain.toJson().containsKey('accept_mismatch'), isFalse);
+      expect(ConfirmDecision.fromJson(plain.toJson()).acceptMismatch, isFalse);
+      const yes = ConfirmDecision(draftMessageId: 'd', confirm: true, acceptMismatch: true);
+      expect(ConfirmDecision.fromJson(yes.toJson()).acceptMismatch, isTrue);
     });
 
     test('an added line closes a missing-amount gap, gets a derived tx id, a re-run adds no duplicate', () async {

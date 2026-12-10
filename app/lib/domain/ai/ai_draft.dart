@@ -349,6 +349,24 @@ class DraftCard {
   Iterable<DraftLine> get pendingLines =>
       lines.where((l) => !l.skipped && !l.committed);
 
+  /// Override key: the user chose to save although the lines do not add up to
+  /// the receipt's total (or the total was not read).
+  static const acceptMismatchKey = 'accept_mismatch';
+
+  bool get mismatchAccepted => overrides[acceptMismatchKey] == true;
+
+  /// The lines do not add up to the printed total (or it was not read) and the
+  /// user did not accept that: the hub writes nothing on Confirm.
+  bool get sumBlocks =>
+      pendingLines.isNotEmpty && sum != null && !sum!.ok && !mismatchAccepted;
+
+  /// The Confirm row [confirmMessageId] reached the hub but wrote nothing
+  /// because of the sum: the card must offer Confirm / Reject again.
+  bool confirmBlocked(String confirmMessageId) =>
+      handled.contains(confirmMessageId) &&
+      sumBlocks &&
+      !lines.any((l) => l.committed);
+
   Map<String, dynamic> toJson() => {
     'v': 1,
     'job_kind': jobKind,

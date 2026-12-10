@@ -616,7 +616,8 @@ class AiChatService {
     String draftMessageId, {
     List<LineEdit> edits = const [],
     List<AddedLine> added = const [],
-  }) => _decide(draftMessageId, true, edits, added);
+    bool acceptMismatch = false,
+  }) => _decide(draftMessageId, true, edits, added, acceptMismatch: acceptMismatch);
 
   /// The user taps Reject: the hub drops the draft and writes nothing.
   Future<String> rejectDraft(String draftMessageId) =>
@@ -626,8 +627,9 @@ class AiChatService {
     String draftMessageId,
     bool confirm,
     List<LineEdit> edits,
-    List<AddedLine> added,
-  ) {
+    List<AddedLine> added, {
+    bool acceptMismatch = false,
+  }) {
     return db.transaction(() async {
       final draft = await (db.select(
         db.aiMessagesTable,
@@ -650,6 +652,7 @@ class AiChatService {
             confirm: confirm,
             edits: edits,
             added: added,
+            acceptMismatch: acceptMismatch,
           ).toJson(),
         ),
       );

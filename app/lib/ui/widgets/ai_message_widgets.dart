@@ -313,12 +313,14 @@ class _AiStatusLineState extends ConsumerState<AiStatusLine> {
     _ticking(live && widget.latest);
     final now = DateTime.now();
     final pct = live ? snap.percentAt(now) : null;
+    final left = live ? snap.remainingAt(now) : null;
     final text = live
         ? [
             snap.label,
             if (snap.detail != null && snap.detail!.isNotEmpty) snap.detail!,
             '${pct!.floor()}%',
             _clock(now.difference(snap.started)),
+            if (left != null) left.inSeconds <= 0 ? 'almost done' : '~${_clock(left)} left',
           ].join(' · ')
         : (message.body.isNotEmpty ? message.body : (job?.stage ?? ''));
     final row = Row(

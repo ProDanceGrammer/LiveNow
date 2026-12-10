@@ -120,7 +120,7 @@ ExtractedReceipt dropEmbeddedLast4(ExtractedReceipt r, String ocrText) {
     final d = t.last4;
     final embedded = d != null &&
         ocrText.contains(d) &&
-        !RegExp('(?<!\\d)$d(?!\\d)').hasMatch(ocrText);
+        !RegExp('(?<!\\d)${RegExp.escape(d)}(?!\\d)').hasMatch(ocrText);
     if (embedded) changed = true;
     tenders.add(embedded ? Tender(method: t.method, amount: t.amount) : t);
   }

@@ -144,6 +144,17 @@ void main() {
     expect(dropEmbeddedLast4(withLast4(), 'nothing like it').tenders.single.last4, '0260');
   });
 
+  test('a last4 the model read WITH the mask stars is matched as text, never as a regex', () {
+    // Real failure: "FormatException: Invalid quantifier (?<!\d)*****141(?!\d)".
+    final j = flowerReading();
+    (((j['tenders'] as List).first) as Map)['last4'] = '*****141';
+    final r = ExtractedReceipt.fromJson(j);
+    expect(
+      () => dropEmbeddedLast4(r, 'KART 444111*****141 ONAY'),
+      returnsNormally,
+    );
+  });
+
   test('the winning reading is filled from the other one: date, total, payments', () {
     const win = ExtractedReceipt(merchant: null, total: null, lines: []);
     final other = ExtractedReceipt.fromJson(flowerReading());

@@ -335,12 +335,25 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen> {
         // The newest Retry the user sent per job: an error card older than it
         // was already retried (the hub removes it once the job is requeued).
         final retriedAt = <String, String>{};
+        // The Confirm row behind each decision (draft id -> row id).
+        final decisionRow = <String, String>{};
         for (final m in items) {
           if (m.kind == AiMessageKind.confirm) {
             final d = ConfirmDecision.fromJson(aiContent(m));
             decisions[d.draftMessageId] = d;
+            decisionRow[d.draftMessageId] = m.id;
           } else if (m.kind == AiMessageKind.retry && m.jobId != null) {
             retriedAt[m.jobId!] = m.createdAt;
+          }
+        }
+        // A Confirm the hub saw but could not write (the sum did not match)
+        // is no decision: the draft offers Confirm / Reject again.
+        for (final m in items) {
+          final row = decisionRow[m.id];
+          if (m.kind != AiMessageKind.draft || row == null) continue;
+          if (decisions[m.id]!.confirm &&
+              DraftCard.fromJson(aiContent(m)).confirmBlocked(row)) {
+            decisions.remove(m.id);
           }
         }
         bool canRetry(AiMessage error) {

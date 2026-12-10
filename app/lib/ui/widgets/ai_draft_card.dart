@@ -93,11 +93,67 @@ class _AiDraftCardState extends ConsumerState<AiDraftCard> {
   String _key(String base) =>
       widget.latest ? base : '$base-${widget.message.id}';
 
+  /// The lines' sum as the user sees it now (deleted misread lines out, added
+  /// lines in) against the printed total: null when it matches (or the draft
+  /// has no sum check), else what the warning shows.
+  ({double lines, double? expected})? _mismatch(DraftCard draft) {
+    final sum = draft.sum;
+    if (sum == null || draft.mismatchAccepted) return null;
+    final state = ref.read(aiDraftEditsProvider(widget.message.id));
+    final shown = [for (final l in draft.lines) if (!l.skipped) l];
+    final changed = state.added.isNotEmpty ||
+        shown.any((l) => state.edits[l.index]?.misread == true);
+    if (!changed) {
+      return sum.ok ? null : (lines: sum.linesSum, expected: sum.expected);
+    }
+    final lines = _round(
+      [
+        for (final l in shown)
+          if (state.edits[l.index]?.misread != true) l.amount,
+        for (final a in state.added) a.amount,
+      ].fold<double>(0, (x, y) => x + y),
+      2,
+    );
+    final expected = sum.expected;
+    // Same tolerance as the hub's sum check (verifySum: 0.02).
+    if (expected != null && (lines - expected).abs() <= 0.02 + 1e-9) return null;
+    return (lines: lines, expected: expected);
+  }
+
   Future<void> _decide(bool confirm) async {
     if (_busy) return;
     final overlay = rootOverlayOf(context);
     final service = ref.read(aiChatServiceProvider);
     final store = _store;
+    var acceptMismatch = false;
+    if (confirm) {
+      final draft = DraftCard.fromJson(aiContent(widget.message));
+      final gap = _mismatch(draft);
+      if (gap != null) {
+        final choice = await showStackedDialog<_MismatchChoice>(
+          context: context,
+          builder: (_) => _MismatchDialog(
+            lines: gap.lines,
+            expected: gap.expected,
+            currency: draft.currency,
+          ),
+        );
+        if (!mounted || choice == null) return;
+        if (choice == _MismatchChoice.addDifference) {
+          // The missing part becomes a line of its own (the hub asks its
+          // category); the user confirms again once it is there.
+          store.addLine(
+            AddedLine(
+              name: 'Unrecognised line',
+              amount: _round(gap.expected! - gap.lines, 2),
+            ),
+            null,
+          );
+          return;
+        }
+        acceptMismatch = true;
+      }
+    }
     setState(() => _busy = true);
     try {
       if (confirm) {
@@ -105,6 +161,7 @@ class _AiDraftCardState extends ConsumerState<AiDraftCard> {
           widget.message.id,
           edits: _edits.values.toList(),
           added: ref.read(aiDraftEditsProvider(widget.message.id)).added,
+          acceptMismatch: acceptMismatch,
         );
       } else {
         await service.rejectDraft(widget.message.id);
@@ -302,8 +359,10 @@ class _AiDraftCardState extends ConsumerState<AiDraftCard> {
     final theme = Theme.of(context);
     final editState = ref.watch(aiDraftEditsProvider(widget.message.id));
     final edits = editState.edits;
-    final decided =
-        widget.decision != null || draft.userConfirmed || draft.confirmed;
+    // A Confirm stopped by the sum check left the hub's flags set on older
+    // drafts: that draft still waits for the user.
+    final decided = widget.decision != null ||
+        ((draft.userConfirmed || draft.confirmed) && !draft.sumBlocks);
     final shown = [for (final l in draft.lines) if (!l.skipped) l];
     final added = editState.added;
     final deleted = [for (final l in shown) if (edits[l.index]?.misread == true) l];
@@ -984,6 +1043,60 @@ class _AddedRow extends StatelessWidget {
 typedef _AddedLineResult = ({String name, double amount, AiCategoryChoice? category});
 
 /// Name, amount and (optional) category of a line the OCR missed.
+enum _MismatchChoice { saveAnyway, addDifference }
+
+/// Confirm while the lines do not add up to the receipt's total: the OCR or the
+/// model may have misread the total, so the user can save as it is, add the
+/// missing part as a line, or go back and fix the lines.
+class _MismatchDialog extends StatelessWidget {
+  const _MismatchDialog({
+    required this.lines,
+    required this.expected,
+    required this.currency,
+  });
+
+  final double lines;
+  final double? expected;
+  final String currency;
+
+  @override
+  Widget build(BuildContext context) {
+    final exp = expected;
+    final missing = exp == null ? null : _round(exp - lines, 2);
+    final text = exp == null
+        ? 'The total of this receipt could not be read, so the lines '
+              '(${_fmt(lines)} $currency) cannot be checked against it.\n\n'
+              'Are you sure you want to save it as it is?'
+        : 'The receipt total is ${_fmt(exp)} $currency, but the lines add up to '
+              '${_fmt(lines)} $currency (difference ${_fmt(_round(lines - exp, 2))}). '
+              '${missing! > 0 ? 'We expect more lines: some may have been missed. ' : 'Some line may be read wrong. '}'
+              '\n\nAre you sure you want to save it at this stage?';
+    return AlertDialog(
+      key: const ValueKey('ai-mismatch-dialog'),
+      title: const Text('Totals do not match'),
+      content: SizedBox(width: 360, child: Text(text)),
+      actions: [
+        TextButton(
+          key: const ValueKey('ai-mismatch-cancel'),
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        if (missing != null && missing > 0.02)
+          TextButton(
+            key: const ValueKey('ai-mismatch-add'),
+            onPressed: () => Navigator.pop(context, _MismatchChoice.addDifference),
+            child: Text('Add ${_fmt(missing)} $currency as a line'),
+          ),
+        FilledButton(
+          key: const ValueKey('ai-mismatch-save'),
+          onPressed: () => Navigator.pop(context, _MismatchChoice.saveAnyway),
+          child: const Text('Save anyway'),
+        ),
+      ],
+    );
+  }
+}
+
 class _AddLineDialog extends StatefulWidget {
   const _AddLineDialog({required this.currency});
 

@@ -199,11 +199,16 @@ class ConfirmDecision {
     required this.confirm,
     this.edits = const [],
     this.added = const [],
+    this.acceptMismatch = false,
   });
 
   final String draftMessageId;
   final bool confirm;
   final List<LineEdit> edits;
+
+  /// The user saw that the lines do not add up to the receipt's total (or the
+  /// total was not read) and chose to save the draft as it is.
+  final bool acceptMismatch;
 
   /// Lines the user added by hand (missed by the OCR).
   final List<AddedLine> added;
@@ -214,6 +219,7 @@ class ConfirmDecision {
     'action': confirm ? 'confirm' : 'reject',
     'edits': [for (final e in edits) e.toJson()],
     if (added.isNotEmpty) 'added': [for (final a in added) a.toJson()],
+    if (acceptMismatch) 'accept_mismatch': true,
   };
 
   factory ConfirmDecision.fromJson(Map<String, dynamic> j) => ConfirmDecision(
@@ -225,6 +231,7 @@ class ConfirmDecision {
           if (e is Map) LineEdit.fromJson(Map<String, dynamic>.from(e)),
     ],
     added: AddedLine.listFromJson(j['added']),
+    acceptMismatch: j['accept_mismatch'] == true,
   );
 }
 
