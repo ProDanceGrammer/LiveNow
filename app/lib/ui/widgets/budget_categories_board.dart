@@ -7,15 +7,20 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../data/database.dart';
 import '../../domain/budget_category_view.dart';
+import '../../domain/budget_rules.dart' show wouldCreateParentCycle;
+import '../../domain/budget_service.dart';
 import '../budget_category_rows.dart';
 import '../budget_providers.dart';
 import '../device_prefs.dart';
+import '../dialog_stack.dart';
 import '../layout.dart';
 import '../saved_view_hooks.dart';
 import '../saved_views_bar.dart';
 import '../theme/glass_theme.dart';
+import '../undo.dart';
 import '../urgency_colors.dart';
 import 'account_icon.dart';
+import 'app_toast.dart';
 import 'glass.dart';
 import 'param_icons.dart';
 import 'sort_chips.dart';
@@ -93,6 +98,111 @@ class _BudgetCategoriesBoardState extends ConsumerState<BudgetCategoriesBoard>
       currency: currency,
       onOpen: widget.onOpen,
       onToggle: _toggle,
+      canDrop: _canDrop,
+      onDrop: _drop,
+      onDragging: _setDragging,
+    );
+  }
+
+  // ---- drag and drop: put a category (with its sub-categories) under another
+
+  /// The category being dragged (the top-level strip shows meanwhile).
+  String? _draggingId;
+
+  void _setDragging(String? id) {
+    if (mounted && _draggingId != id) setState(() => _draggingId = id);
+  }
+
+  List<BudgetCategory> get _cats =>
+      ref.read(budgetCategoriesProvider).value ?? const <BudgetCategory>[];
+
+  /// [dragged] may go under [target] (null = top level): not onto itself, not
+  /// where it already is, never under its own sub-categories.
+  bool _canDrop(String dragged, String? target) {
+    final cats = _cats;
+    final me = cats.where((c) => c.id == dragged).firstOrNull;
+    if (me == null || dragged == target || me.parentId == target) return false;
+    if (target == null) return true;
+    final parentOf = {for (final c in cats) c.id: c.parentId};
+    return !wouldCreateParentCycle(parentOf, dragged, target);
+  }
+
+  Future<void> _drop(String dragged, String? target) async {
+    _setDragging(null);
+    if (!_canDrop(dragged, target)) return;
+    final overlay = rootOverlayOf(context);
+    final service = ref.read(budgetServiceProvider);
+    final history = ref.read(undoHistoryProvider.notifier);
+    final cats = _cats;
+    String name(String? id) =>
+        cats.where((c) => c.id == id).firstOrNull?.name ?? 'top level';
+    CategoryMoveUndo? undo;
+    try {
+      undo = await service.moveCategoryUndoable(dragged, target);
+    } on BudgetCycleException catch (e) {
+      showInfoToast(overlay, e.message);
+      return;
+    } on BudgetGroupException catch (e) {
+      // The target holds transactions: like the category dialog, offer to
+      // move them into the dragged category (it must be a leaf).
+      if (!mounted) return;
+      final hasChildren = cats.any((c) => c.parentId == dragged);
+      if (hasChildren) {
+        showInfoToast(
+          overlay,
+          '"${name(target)}" has transactions and "${name(dragged)}" has '
+          'sub-categories: move the transactions into a sub-category first.',
+        );
+        return;
+      }
+      final ok = await showStackedDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Move transactions?'),
+          content: Text(
+            '"${name(e.categoryId)}" has transactions, and only categories '
+            'without sub-categories can hold them. Move them into '
+            '"${name(dragged)}"?',
+          ),
+          actions: [
+            TextButton(
+              key: const ValueKey('cat-drop-cancel'),
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              key: const ValueKey('confirm-move-transactions'),
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Move'),
+            ),
+          ],
+        ),
+      );
+      if (ok != true) return;
+      try {
+        undo = await service.moveCategoryUndoable(
+          dragged,
+          target,
+          moveParentTransactions: true,
+        );
+      } on Exception catch (e) {
+        showInfoToast(overlay, '$e');
+        return;
+      }
+    }
+    // The new parent opens, so the moved category stays in view.
+    if (target != null && mounted) {
+      final n = ref.read(budgetCategoryCollapsedProvider.notifier);
+      if (n.state.contains(target)) n.state = {...n.state}..remove(target);
+    }
+    final done = undo;
+    offerUndo(
+      overlay,
+      history,
+      target == null
+          ? 'Moved "${name(dragged)}" to the top level'
+          : 'Moved "${name(dragged)}" under "${name(target)}"',
+      () => service.undoCategoryMove(done),
     );
   }
 
@@ -413,6 +523,8 @@ class _BudgetCategoriesBoardState extends ConsumerState<BudgetCategoriesBoard>
             // A row's tint is an `Ink`, which paints on the nearest Material:
             // a local one, clipped to the list, keeps tinted rows from bleeding
             // over the header above or the screen edge below.
+            if (_draggingId != null && _canDrop(_draggingId!, null))
+              _TopLevelDropStrip(onDrop: (id) => _drop(id, null), canDrop: (id) => _canDrop(id, null)),
             Expanded(
               child: ClipRect(
                 child: Material(type: MaterialType.transparency, child: list),
@@ -437,7 +549,16 @@ class _CategoryBoardRow extends StatelessWidget {
     required this.currency,
     required this.onOpen,
     required this.onToggle,
+    required this.canDrop,
+    required this.onDrop,
+    required this.onDragging,
   });
+
+  /// Drag and drop: may [dragged] go under [target]; do it; a drag started
+  /// (id) or ended (null).
+  final bool Function(String dragged, String? target) canDrop;
+  final void Function(String dragged, String? target) onDrop;
+  final void Function(String? id) onDragging;
 
   final CategoryRowView vm;
   final bool phone;
@@ -696,6 +817,17 @@ class _CategoryBoardRow extends StatelessWidget {
       ),
     );
 
+    return _CategoryDragTarget(
+      vm: vm,
+      phone: phone,
+      canDrop: canDrop,
+      onDrop: onDrop,
+      onDragging: onDragging,
+      child: _card(row, tint, phone),
+    );
+  }
+
+  Widget _card(Widget row, ({Color bg, Color fg})? tint, bool phone) {
     if (phone) {
       // One distinct card per row; a group (has children) is a stronger fill.
       return Padding(
@@ -801,4 +933,110 @@ class _PlanBarPainter extends CustomPainter {
       old.over != over ||
       old.track != track ||
       old.tick != tick;
+}
+
+/// A board row as a drag source (desktop: drag; phone: long press, like the
+/// Transactions list) and a drop target: dropping a category here puts it,
+/// with its sub-categories, under this one. Lit while an allowed drop hovers.
+class _CategoryDragTarget extends StatelessWidget {
+  const _CategoryDragTarget({
+    required this.vm,
+    required this.phone,
+    required this.canDrop,
+    required this.onDrop,
+    required this.onDragging,
+    required this.child,
+  });
+
+  final CategoryRowView vm;
+  final bool phone;
+  final bool Function(String dragged, String? target) canDrop;
+  final void Function(String dragged, String? target) onDrop;
+  final void Function(String? id) onDragging;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final c = vm.category;
+    final feedback = Material(
+      elevation: 6,
+      borderRadius: BorderRadius.circular(10),
+      color: scheme.surfaceContainerHighest,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: Text(c.name, style: const TextStyle(fontSize: 14)),
+      ),
+    );
+    final ghost = Opacity(opacity: 0.4, child: child);
+    final target = DragTarget<String>(
+      onWillAcceptWithDetails: (d) => canDrop(d.data, vm.id),
+      onAcceptWithDetails: (d) => onDrop(d.data, vm.id),
+      builder: (context, candidates, _) => candidates.isEmpty
+          ? child
+          : DecoratedBox(
+              key: ValueKey('cat-drop-target-${vm.id}'),
+              position: DecorationPosition.foreground,
+              decoration: BoxDecoration(
+                border: Border.all(color: scheme.primary, width: 2),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: child,
+            ),
+    );
+    void started() => onDragging(vm.id);
+    void ended(DraggableDetails _) => onDragging(null);
+    return phone
+        ? LongPressDraggable<String>(
+            key: ValueKey('cat-drag-${vm.id}'),
+            data: vm.id,
+            feedback: feedback,
+            childWhenDragging: ghost,
+            onDragStarted: started,
+            onDragEnd: ended,
+            child: target,
+          )
+        : Draggable<String>(
+            key: ValueKey('cat-drag-${vm.id}'),
+            data: vm.id,
+            feedback: feedback,
+            childWhenDragging: ghost,
+            onDragStarted: started,
+            onDragEnd: ended,
+            child: target,
+          );
+  }
+}
+
+/// Shown above the list while a sub-category is dragged: dropping it here
+/// makes it a top-level category (its sub-categories go with it).
+class _TopLevelDropStrip extends StatelessWidget {
+  const _TopLevelDropStrip({required this.onDrop, required this.canDrop});
+
+  final void Function(String id) onDrop;
+  final bool Function(String id) canDrop;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return DragTarget<String>(
+      onWillAcceptWithDetails: (d) => canDrop(d.data),
+      onAcceptWithDetails: (d) => onDrop(d.data),
+      builder: (context, candidates, _) => Container(
+        key: const ValueKey('cat-drop-top-level'),
+        margin: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: candidates.isEmpty ? scheme.outline : scheme.primary,
+            width: candidates.isEmpty ? 1 : 2,
+          ),
+          color: candidates.isEmpty ? null : scheme.primary.withValues(alpha: 0.08),
+        ),
+        child: const Text('Drop here to make it a top-level category'),
+      ),
+    );
+  }
 }

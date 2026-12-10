@@ -55,6 +55,25 @@ class AccountMoveUndo {
   int get count => before.length;
 }
 
+/// What [BudgetService.moveCategoryUndoable] changed, for undo: the category's
+/// old parent and the transactions it took over from its new parent.
+class CategoryMoveUndo {
+  const CategoryMoveUndo({
+    required this.categoryId,
+    required this.oldParentId,
+    required this.newParentId,
+    this.movedTransactionIds = const [],
+  });
+
+  final String categoryId;
+  final String? oldParentId;
+  final String? newParentId;
+
+  /// The new parent's own transactions, moved into the category (a group
+  /// cannot hold them); undo puts them back.
+  final List<String> movedTransactionIds;
+}
+
 /// Everything [BudgetService.deleteCategory] changed, for undo.
 class CategoryDeleteUndo {
   const CategoryDeleteUndo({
@@ -603,6 +622,68 @@ class BudgetService {
         accountUseId: c.accountUseId,
       ),
     );
+  }
+
+  /// Drag and drop on the categories board: puts [id] (with everything below
+  /// it) under [parentId] (null = top level), in one database transaction.
+  /// With [moveParentTransactions] the new parent's own transactions first
+  /// move into [id] (it must have no sub-categories: a group holds none);
+  /// without it a parent that holds transactions raises
+  /// [BudgetGroupException]. Loops raise [BudgetCycleException].
+  Future<CategoryMoveUndo> moveCategoryUndoable(
+    String id,
+    String? parentId, {
+    bool moveParentTransactions = false,
+  }) {
+    return db.transaction(() async {
+      final c = await (db.select(
+        db.budgetCategoriesTable,
+      )..where((t) => t.id.equals(id))).getSingle();
+      var moved = const <String>[];
+      if (moveParentTransactions && parentId != null) {
+        final hasChildren = await (db.select(db.budgetCategoriesTable)
+              ..where((t) => t.parentId.equals(id))
+              ..limit(1))
+            .getSingleOrNull();
+        if (hasChildren != null) {
+          throw BudgetGroupException(
+            id,
+            '"${c.name}" has sub-categories, so it cannot take the transactions '
+            'of its new parent.',
+          );
+        }
+        moved = [
+          for (final t in await (db.select(
+            db.budgetTransactionsTable,
+          )..where((t) => t.categoryId.equals(parentId))).get())
+            t.id,
+        ];
+        await moveTransactions(parentId, id);
+      }
+      await moveCategory(id, parentId);
+      return CategoryMoveUndo(
+        categoryId: id,
+        oldParentId: c.parentId,
+        newParentId: parentId,
+        movedTransactionIds: moved,
+      );
+    });
+  }
+
+  /// Reverts [moveCategoryUndoable]: the old parent back, then the moved
+  /// transactions back into the parent they came from.
+  Future<void> undoCategoryMove(CategoryMoveUndo u) {
+    return db.transaction(() async {
+      await moveCategory(u.categoryId, u.oldParentId);
+      final from = u.newParentId;
+      if (from != null && u.movedTransactionIds.isNotEmpty) {
+        await (db.update(
+          db.budgetTransactionsTable,
+        )..where((t) => t.id.isIn(u.movedTransactionIds))).write(
+          BudgetTransactionsTableCompanion(categoryId: Value(from)),
+        );
+      }
+    });
   }
 
   /// Moves every transaction of [fromCategoryId] into [toCategoryId] (used

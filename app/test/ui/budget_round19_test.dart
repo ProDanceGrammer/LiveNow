@@ -1,4 +1,5 @@
 import 'package:drift/native.dart';
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -528,6 +529,68 @@ void main() {
   });
 
   group('categories board', () {
+    /// A mouse drag from [from] in small steps; [to] is looked up after the
+    /// drag started (the top-level strip only exists while dragging).
+    Future<void> dragRow(WidgetTester tester, Finder from, Finder Function() to) async {
+      final start = tester.getCenter(from);
+      final g = await tester.startGesture(start, kind: PointerDeviceKind.mouse);
+      await tester.pump();
+      for (var i = 1; i <= 4; i++) {
+        await g.moveTo(start + Offset(0, 6.0 * i));
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      final now = start + const Offset(0, 24);
+      final end = tester.getCenter(to());
+      for (var i = 1; i <= 10; i++) {
+        await g.moveTo(Offset.lerp(now, end, i / 10)!);
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await g.up();
+      await tester.pump();
+      await settle(tester);
+    }
+
+    testWidgets('drag a category onto another: it (and its sub-categories) go under it; '
+        'the top-level strip only while dragging', (tester) async {
+      await pump(tester, tab: 'Categories');
+      expect(find.byKey(const ValueKey('cat-drop-top-level')), findsNothing);
+      await dragRow(
+        tester,
+        find.byKey(ValueKey('budget-category-$catFood')),
+        () => find.byKey(ValueKey('budget-category-$catRent')),
+      );
+      expect((await tester.runAsync(() => category(catFood)))!.parentId, catRent);
+      expect(find.byKey(ValueKey('budget-category-$catFood')), findsOneWidget, reason: 'the parent stays open');
+
+      await dragRow(
+        tester,
+        find.byKey(ValueKey('budget-category-$catFood')),
+        () => find.byKey(const ValueKey('cat-drop-top-level')),
+      );
+      expect((await tester.runAsync(() => category(catFood)))!.parentId, isNull);
+      expect(find.byKey(const ValueKey('cat-drop-top-level')), findsNothing);
+      await unmount(tester);
+    });
+
+    testWidgets('dropping onto a category with transactions asks, then moves them into '
+        'the dropped one', (tester) async {
+      await pump(tester, tab: 'Categories');
+      await dragRow(
+        tester,
+        find.byKey(ValueKey('budget-category-$catFlat')),
+        () => find.byKey(ValueKey('budget-category-$catFood')),
+      );
+      expect(find.byKey(const ValueKey('confirm-move-transactions')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('confirm-move-transactions')));
+      await settle(tester);
+      expect((await tester.runAsync(() => category(catFlat)))!.parentId, catFood);
+      final bread = (await tester.runAsync(
+        () => (db.select(db.budgetTransactionsTable)..where((t) => t.id.equals(txBread))).getSingle(),
+      ))!;
+      expect(bread.categoryId, catFlat);
+      await unmount(tester);
+    });
+
     testWidgets('level buttons fold and open the hierarchy', (tester) async {
       await pump(tester, tab: 'Categories');
       expect(find.byKey(ValueKey('budget-category-$catFlat')), findsOneWidget);
