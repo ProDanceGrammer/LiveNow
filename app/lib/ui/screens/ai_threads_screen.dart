@@ -2,11 +2,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../data/database.dart';
+import '../ai_history_loader.dart';
 import '../ai_providers.dart';
 import '../ai_ui_providers.dart';
 import '../dialog_stack.dart';
+import '../search_targets.dart';
 import '../time_format.dart' show formatDateTime, wallFromUtc;
 import '../../core/time_codec.dart';
+import '../widgets/ai_chat_search.dart';
 import '../widgets/app_toast.dart';
 import '../widgets/glass.dart';
 import 'ai_chat_screen.dart';
@@ -43,8 +46,9 @@ class AiHubRequired extends StatelessWidget {
   );
 }
 
-/// The list of chats: open, create, rename, delete.
-class AiThreadsScreen extends ConsumerWidget {
+/// The list of chats: open, create, rename, delete, and search them all
+/// (this device's messages and the hub's archive).
+class AiThreadsScreen extends ConsumerStatefulWidget {
   const AiThreadsScreen({super.key});
 
   static Future<void> open(BuildContext context) => Navigator.of(context).push(
@@ -52,6 +56,65 @@ class AiThreadsScreen extends ConsumerWidget {
       builder: (_) => const GlassPage(child: AiThreadsScreen()),
     ),
   );
+
+  @override
+  ConsumerState<AiThreadsScreen> createState() => _AiThreadsScreenState();
+}
+
+class _AiThreadsScreenState extends ConsumerState<AiThreadsScreen>
+    with SearchTargetState<AiThreadsScreen> {
+  // Made in initState (never lazily: dispose must not create it, ref is gone).
+  late final AiChatSearchController _search;
+  final _searchText = TextEditingController();
+  final _searchFocus = FocusNode();
+  bool _searchOpen = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _search = AiChatSearchController(
+      local: (q, r) => ref.read(aiChatServiceProvider).searchLocal(q, range: r),
+      archive: ref.read(aiArchiveSearchProvider),
+    );
+    registerSearchTarget();
+  }
+
+  @override
+  void dispose() {
+    unregisterSearchTarget();
+    _search.dispose();
+    _searchText.dispose();
+    _searchFocus.dispose();
+    super.dispose();
+  }
+
+  @override
+  void openSearch() {
+    setState(() => _searchOpen = true);
+    focusSearchField(_searchFocus, _searchText);
+  }
+
+  void _closeSearch() {
+    _searchText.clear();
+    _search.clear();
+    setState(() => _searchOpen = false);
+  }
+
+  /// Opens the hit's chat at that message, with the same search in its bar.
+  void _openHit(AiMessage hit) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => GlassPage(
+          child: AiChatScreen(
+            threadId: hit.threadId,
+            focusMessage: hit,
+            initialQuery: _search.query,
+            initialRange: _search.range,
+          ),
+        ),
+      ),
+    );
+  }
 
   Future<void> _newThread(BuildContext context, WidgetRef ref) async {
     final overlay = rootOverlayOf(context);
@@ -138,10 +201,21 @@ class AiThreadsScreen extends ConsumerWidget {
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final ready = ref.watch(aiHubReadyProvider);
     return Scaffold(
-      appBar: AppBar(title: const Text('Assistant')),
+      appBar: AppBar(
+        title: const Text('Assistant'),
+        actions: [
+          if (ready && !_searchOpen)
+            IconButton(
+              key: const ValueKey('ai-threads-search'),
+              tooltip: 'Search chats',
+              icon: const Icon(Icons.search),
+              onPressed: openSearch,
+            ),
+        ],
+      ),
       floatingActionButton: ready
           ? FloatingActionButton(
               key: const ValueKey('ai-new-thread'),
@@ -153,9 +227,38 @@ class AiThreadsScreen extends ConsumerWidget {
           : null,
       body: !ready
           ? const AiHubRequired()
-          : ref
-                .watch(aiThreadsProvider)
-                .when(
+          : Column(
+              children: [
+                if (_searchOpen) ...[
+                  AiSearchBar(
+                    controller: _search,
+                    text: _searchText,
+                    focusNode: _searchFocus,
+                    onClose: _closeSearch,
+                  ),
+                  AiSearchStatus(controller: _search),
+                ],
+                Expanded(child: _body()),
+              ],
+            ),
+    );
+  }
+
+  Widget _body() {
+    return ListenableBuilder(
+      listenable: _search,
+      builder: (context, _) {
+        final threads = ref.watch(aiThreadsProvider);
+        if (_searchOpen && _search.active) {
+          return AiSearchResults(
+            controller: _search,
+            threadTitles: {
+              for (final t in threads.asData?.value ?? const <AiThread>[]) t.id: t.title,
+            },
+            onOpen: _openHit,
+          );
+        }
+        return threads.when(
                   loading: () => const SizedBox.shrink(),
                   error: (e, _) => Center(child: Text('$e')),
                   data: (threads) => threads.isEmpty
@@ -206,7 +309,8 @@ class AiThreadsScreen extends ConsumerWidget {
                             );
                           },
                         ),
-                ),
+                );
+      },
     );
   }
 }

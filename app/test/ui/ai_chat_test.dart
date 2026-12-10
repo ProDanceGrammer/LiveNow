@@ -12,7 +12,9 @@ import 'package:livenow/domain/ai/ai_batch_service.dart';
 import 'package:livenow/domain/ai/ai_chat_service.dart';
 import 'package:livenow/domain/action_service.dart';
 import 'package:livenow/domain/ai/ai_protocol.dart';
+import 'package:livenow/domain/ai/chat_search.dart';
 import 'package:livenow/domain/postpone_rules.dart';
+import 'package:livenow/ui/ai_history_loader.dart';
 import 'package:livenow/ui/ai_ui_providers.dart';
 import 'package:livenow/ui/providers.dart';
 import 'package:livenow/ui/screens/ai_chat_screen.dart';
@@ -735,6 +737,170 @@ void main() {
     );
     expect(find.byKey(const ValueKey('ai-draft-confirm')), findsOneWidget);
     expect(find.text('Confirmed'), findsNothing);
+  });
+
+  /// The message [id] is lit up by the search's jump.
+  bool lit(WidgetTester tester, String id) {
+    final c = tester.widget<AnimatedContainer>(
+      find
+          .descendant(
+            of: find.byKey(ValueKey('ai-msg-$id')),
+            matching: find.byType(AnimatedContainer),
+          )
+          .first,
+    );
+    final color = (c.decoration as BoxDecoration?)?.color;
+    return color != null && color.a > 0;
+  }
+
+  Future<void> frames(WidgetTester tester, [int n = 60]) async {
+    for (var i = 0; i < n; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+  }
+
+  uiTest('search in a chat: hits counted, the arrow jumps to an older hit, centres '
+      'and lights it up; no hub = this device only', (tester) async {
+    late String oldHit;
+    await mount(
+      tester,
+      AiChatScreenForTest.of(() => thread),
+      overrides: [
+        aiArchiveSearchProvider.overrideWithValue(
+          (q, {threadId, range = const ChatDateRange()}) async => null,
+        ),
+      ],
+      seed: () async {
+        final base = DateTime.utc(2026, 11, 1, 8);
+        String at(int i) => dateTimeToDb(base.add(Duration(minutes: i)))!;
+        oldHit = await insertMessage(
+          kind: AiMessageKind.text,
+          role: AiRole.user,
+          body: 'купив у BIM хліб',
+          createdAt: at(0),
+        );
+        for (var i = 1; i < 40; i++) {
+          await insertMessage(
+            kind: AiMessageKind.text,
+            role: AiRole.user,
+            body: 'повідомлення $i',
+            createdAt: at(i),
+          );
+        }
+        await insertMessage(
+          kind: AiMessageKind.text,
+          role: AiRole.user,
+          body: 'ще раз BIM',
+          createdAt: at(40),
+        );
+      },
+    );
+    await tester.tap(find.byKey(const ValueKey('ai-chat-search')));
+    await tester.pump();
+    await tester.enterText(find.byKey(const ValueKey('ai-search-field')), 'bim');
+    await tester.pump(const Duration(milliseconds: 400));
+    await settle(tester);
+    await frames(tester, 10);
+    expect(find.text('1/2'), findsOneWidget);
+    expect(find.textContaining('this device only'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('ai-search-prev')));
+    // Less than the 2.5 s the light stays on.
+    await frames(tester, 30);
+    expect(find.text('2/2'), findsOneWidget);
+    final list = tester.getRect(find.byKey(const ValueKey('ai-chat-list')));
+    final hit = tester.getRect(find.byKey(ValueKey('ai-msg-$oldHit')));
+    expect(list.overlaps(hit), isTrue, reason: 'scrolled into view');
+    expect(lit(tester, oldHit), isTrue);
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(lit(tester, oldHit), isFalse, reason: 'the light goes out');
+  });
+
+  uiTest('search bar fits a phone: a date range goes on its own line', (tester) async {
+    await mount(
+      tester,
+      Builder(
+        builder: (_) => AiChatScreen(
+          threadId: thread,
+          initialQuery: 'хліб',
+          initialRange: ChatDateRange(
+            fromUtc: DateTime.utc(2026, 11, 8, 21),
+            toUtc: DateTime.utc(2026, 11, 12, 21),
+          ),
+        ),
+      ),
+      size: const Size(390, 800),
+      overrides: [
+        aiArchiveSearchProvider.overrideWithValue(
+          (q, {threadId, range = const ChatDateRange()}) async => const <AiMessage>[],
+        ),
+      ],
+    );
+    await settle(tester);
+    expect(find.byKey(const ValueKey('ai-search-bar')), findsOneWidget);
+    expect(find.byKey(const ValueKey('ai-search-range-label')), findsOneWidget);
+    expect(find.byKey(const ValueKey('ai-search-dates-clear')), findsOneWidget);
+    expect(tester.takeException(), isNull, reason: 'no overflow');
+    await tester.tap(find.byKey(const ValueKey('ai-search-dates-clear')));
+    await settle(tester);
+    expect(find.byKey(const ValueKey('ai-search-range-label')), findsNothing);
+  });
+
+  uiTest('chat list search: a hit only the hub has opens its chat, is loaded from '
+      'the hub, lit up, and the search stays filled in', (tester) async {
+    late AiMessage hubMsg;
+    await mount(
+      tester,
+      const AiThreadsScreen(),
+      overrides: [
+        aiArchiveSearchProvider.overrideWithValue(
+          (q, {threadId, range = const ChatDateRange()}) async => [hubMsg],
+        ),
+        aiHistoryLoaderProvider.overrideWithValue(
+          (t, before) async =>
+              before.compareTo(hubMsg.createdAt) > 0 ? [hubMsg] : const <AiMessage>[],
+        ),
+      ],
+      seed: () async {
+        hubMsg = AiMessage(
+          id: 'hub-old-bim',
+          threadId: thread,
+          role: AiRole.user,
+          kind: AiMessageKind.text,
+          body: 'старий чек BIM',
+          contentJson: '{}',
+          jobId: null,
+          createdAt: '2026-01-05T10:00:00.000000Z',
+          updatedAt: '2026-01-05T10:00:00.000000Z',
+        );
+        await insertMessage(
+          kind: AiMessageKind.text,
+          role: AiRole.user,
+          body: 'новий текст',
+          createdAt: '2026-11-20T10:00:00.000000Z',
+        );
+      },
+    );
+    await tester.tap(find.byKey(const ValueKey('ai-threads-search')));
+    await tester.pump();
+    await tester.enterText(find.byKey(const ValueKey('ai-search-field')), 'bim');
+    await tester.pump(const Duration(milliseconds: 400));
+    await settle(tester);
+    final row = find.byKey(const ValueKey('ai-search-hit-hub-old-bim'));
+    expect(row, findsOneWidget);
+    expect(find.descendant(of: row, matching: find.textContaining('Receipts')), findsOneWidget);
+
+    await tester.tap(row);
+    await frames(tester, 30); // the route, the hub page, the jump (< 2.5 s)
+    expect(find.byKey(const ValueKey('ai-msg-hub-old-bim')), findsOneWidget);
+    expect(lit(tester, 'hub-old-bim'), isTrue);
+    expect(
+      tester.widget<TextField>(find.byKey(const ValueKey('ai-search-field')).last).controller!.text,
+      'bim',
+    );
+    expect(find.text('1/1'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 3));
   });
 
   uiTest('draft card: delete a misread line (undo, delete again), add a line, Confirm sends both', (

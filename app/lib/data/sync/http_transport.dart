@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import '../../domain/ai/chat_search.dart';
 import '../../domain/sync/hub_addresses.dart';
 import '../../domain/sync/network_rules.dart';
 import '../../domain/sync/sync_crypto.dart';
@@ -142,6 +143,27 @@ class HttpTransport implements SyncTransport {
       ],
       more: r['more']! as bool,
     );
+  }
+
+  /// Messages of the hub's chat archive matching [query] and [range] (all
+  /// chats, or [threadId]), best first, as sync rows. Throws [AiUnavailable]
+  /// when the server has no assistant; an older hub answers 404 (an error).
+  Future<List<Map<String, Object?>>> fetchAiSearch(
+    String query, {
+    String? threadId,
+    ChatDateRange range = const ChatDateRange(),
+    int limit = 50,
+  }) async {
+    final r = await _call('/v1/ai/search', {
+      'query': query,
+      'thread_id': threadId,
+      ...range.toJson(),
+      'limit': limit,
+    });
+    _checkAi(r);
+    return [
+      for (final m in r['messages']! as List) (m as Map).cast<String, Object?>(),
+    ];
   }
 
   /// A photo original from the hub, or null when it has none by that id.

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import '../../domain/ai/chat_search.dart';
 import '../../domain/sync/hub_addresses.dart';
 import '../../domain/sync/network_rules.dart';
 import '../../domain/sync/sync_crypto.dart';
@@ -50,6 +51,7 @@ const _maxBody = {
   '/v1/pull': 64 * 1024,
   '/v1/push': 32 * 1024 * 1024,
   '/v1/ai/history': 64 * 1024,
+  '/v1/ai/search': 64 * 1024,
   '/v1/ai/blob': 64 * 1024,
 };
 
@@ -65,6 +67,15 @@ abstract class AiReadHandler {
 
   /// `{mime, data (base64)}` or `{error: not_found}`.
   Future<Map<String, Object?>> blob(String blobId);
+
+  /// `{messages: [rows], truncated: bool}`: messages matching [query] and
+  /// [range] (all chats, or [threadId]), best first.
+  Future<Map<String, Object?>> search(
+    String query, {
+    String? threadId,
+    ChatDateRange range,
+    int limit,
+  });
 }
 
 /// Whole-request deadline for reading a body: a trickle (slowloris) is cut.
@@ -352,6 +363,7 @@ class SyncServer {
       '/v1/push' => (await host.push(peer.deviceId, _changes(request),
           last: _boolField(request, 'last'))).toJson(),
       '/v1/ai/history' => await _aiHistory(request),
+      '/v1/ai/search' => await _aiSearch(request),
       '/v1/ai/blob' => await _aiBlob(request),
       _ when path.startsWith(adminPrefix) => await _adminCall(
         path.substring(adminPrefix.length),
@@ -376,6 +388,30 @@ class SyncServer {
     final handler = ai;
     if (handler == null) return const {'error': 'unavailable'};
     return handler.history(thread, before as String?, limit);
+  }
+
+  Future<Map<String, Object?>> _aiSearch(Map<String, Object?> m) async {
+    final query = m['query'];
+    final thread = m['thread_id'];
+    if (query is! String || query.length > 200) throw const _BadRequest();
+    if (thread != null && (thread is! String || thread.isEmpty || thread.length > 100)) {
+      throw const _BadRequest();
+    }
+    for (final k in const ['from', 'to']) {
+      final v = m[k];
+      if (v != null && (v is! String || v.length > 40 || DateTime.tryParse(v) == null)) {
+        throw const _BadRequest();
+      }
+    }
+    final limit = _intField(m, 'limit', min: 1, max: 100);
+    final handler = ai;
+    if (handler == null) return const {'error': 'unavailable'};
+    return handler.search(
+      query,
+      threadId: thread as String?,
+      range: ChatDateRange.fromJson(m),
+      limit: limit,
+    );
   }
 
   Future<Map<String, Object?>> _aiBlob(Map<String, Object?> m) async {

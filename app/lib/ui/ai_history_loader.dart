@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../data/database.dart';
 import '../data/sync/http_transport.dart';
 import '../data/sync/sync_peers.dart';
+import '../domain/ai/chat_search.dart';
 import 'sync_providers.dart';
 
 /// Fetches messages older than [beforeCreatedAt] from the hub (the hub is the
@@ -69,6 +70,26 @@ final aiHistoryLoaderProvider = Provider<AiHistoryLoader>(
     );
     if (page == null) return const <AiMessage>[];
     return [for (final r in page.messages) _messageFromRow(r)];
+  },
+);
+
+/// Searches the hub's chat archive; null when there is no hub, it is not
+/// reachable or it is too old to search (the caller keeps the local hits).
+typedef AiArchiveSearch =
+    Future<List<AiMessage>?> Function(
+      String query, {
+      String? threadId,
+      ChatDateRange range,
+    });
+
+final aiArchiveSearchProvider = Provider<AiArchiveSearch>(
+  (ref) => (query, {threadId, range = const ChatDateRange()}) async {
+    final rows = await _withArchive(
+      ref,
+      (t) => t.fetchAiSearch(query, threadId: threadId, range: range),
+    );
+    if (rows == null) return null;
+    return [for (final r in rows) _messageFromRow(r)];
   },
 );
 

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -8,11 +10,14 @@ import '../../data/database.dart';
 import '../../domain/ai/ai_chat_service.dart';
 import '../../domain/ai/ai_draft.dart';
 import '../../domain/ai/ai_protocol.dart';
+import '../../domain/ai/chat_search.dart';
 import '../../domain/ai/photo_prep.dart';
 import '../ai_history_loader.dart';
 import '../ai_providers.dart';
 import '../ai_ui_providers.dart';
+import '../search_targets.dart';
 import '../shortcut_keys.dart';
+import '../widgets/ai_chat_search.dart';
 import '../widgets/ai_draft_card.dart';
 import '../widgets/ai_message_widgets.dart';
 import '../widgets/ai_progress_bar.dart';
@@ -23,9 +28,22 @@ import 'ai_threads_screen.dart' show AiHubRequired;
 
 /// One conversation with the assistant.
 class AiChatScreen extends ConsumerStatefulWidget {
-  const AiChatScreen({super.key, required this.threadId, this.initialFile});
+  const AiChatScreen({
+    super.key,
+    required this.threadId,
+    this.initialFile,
+    this.focusMessage,
+    this.initialQuery = '',
+    this.initialRange = const ChatDateRange(),
+  });
 
   final String threadId;
+
+  /// A search hit to scroll to and highlight on open (from the chat list's
+  /// search), with the search that found it ([initialQuery], [initialRange]).
+  final AiMessage? focusMessage;
+  final String initialQuery;
+  final ChatDateRange initialRange;
 
   /// A statement file that opened this chat (shared from another app): it
   /// waits in the composer like a picked one.
@@ -35,7 +53,8 @@ class AiChatScreen extends ConsumerStatefulWidget {
   ConsumerState<AiChatScreen> createState() => _AiChatScreenState();
 }
 
-class _AiChatScreenState extends ConsumerState<AiChatScreen> {
+class _AiChatScreenState extends ConsumerState<AiChatScreen>
+    with SearchTargetState<AiChatScreen> {
   final _input = TextEditingController();
   final _scroll = ScrollController();
   final _focus = FocusNode();
@@ -54,9 +73,146 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen> {
   bool _loadingOlder = false;
   bool _noMoreOlder = false;
 
+  // ---- search in this chat ---------------------------------------------------
+
+  // Made in initState (never lazily: dispose must not create it, ref is gone).
+  late final AiChatSearchController _search;
+  final _searchText = TextEditingController();
+  final _searchFocus = FocusNode();
+  bool _searchOpen = false;
+
+  /// The hits in chat order, NEWEST first (index 0 = the newest hit).
+  List<AiMessage> _hits = const [];
+  int _hitIndex = -1;
+
+  /// Where each built message is (for the jump) and the one lit up now.
+  final Map<String, BuildContext> _anchors = {};
+  String? _highlightId;
+  Timer? _highlightTimer;
+  int _jumpGeneration = 0;
+
+  /// The hit this screen was opened at: the first result list selects it
+  /// instead of jumping to the newest hit.
+  String? _pendingFocusId;
+
+  @override
+  void openSearch() {
+    setState(() => _searchOpen = true);
+    focusSearchField(_searchFocus, _searchText);
+  }
+
+  void _closeSearch() {
+    _searchText.clear();
+    _search.clear();
+    setState(() {
+      _searchOpen = false;
+      _hits = const [];
+      _hitIndex = -1;
+    });
+  }
+
+  void _onSearchResults() {
+    if (!mounted) return;
+    final hits = [..._search.results]..sort((a, b) {
+        final c = b.createdAt.compareTo(a.createdAt);
+        return c != 0 ? c : b.id.compareTo(a.id);
+      });
+    final selected = _hitIndex >= 0 && _hitIndex < _hits.length ? _hits[_hitIndex].id : null;
+    final current = selected ?? _pendingFocusId;
+    if (current != null && hits.any((h) => h.id == current)) _pendingFocusId = null;
+    setState(() {
+      _hits = hits;
+      final keep = current == null ? -1 : hits.indexWhere((h) => h.id == current);
+      _hitIndex = keep >= 0 ? keep : (hits.isEmpty ? -1 : 0);
+    });
+    // A fresh result list jumps to its newest hit (a kept one stays put).
+    if (current == null && _hitIndex >= 0) unawaited(_jumpTo(_hits[_hitIndex]));
+  }
+
+  /// [older] = true goes to the next OLDER hit.
+  void _stepHit(bool older) {
+    if (_hits.isEmpty) return;
+    final n = _hits.length;
+    final i = older ? (_hitIndex + 1) % n : (_hitIndex - 1 + n) % n;
+    setState(() => _hitIndex = i);
+    unawaited(_jumpTo(_hits[i]));
+  }
+
+  /// Brings [hit] into the list (older pages from this device, then the hub),
+  /// scrolls it to the middle of the view and lights it up for a moment.
+  Future<void> _jumpTo(AiMessage hit) async {
+    final gen = ++_jumpGeneration;
+    bool loaded() => _shown(
+          ref.read(aiMessagesProvider(widget.threadId)).asData?.value ?? const [],
+        ).any((m) => m.id == hit.id);
+    for (var tries = 0; !loaded() && !_noMoreOlder && tries < 60; tries++) {
+      if (_loadingOlder) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      } else {
+        await _loadOlder();
+      }
+      if (!mounted || gen != _jumpGeneration) return;
+    }
+    if (!loaded()) {
+      // Not reachable page by page (the hub is away): show it on its own.
+      setState(() => _older = [..._older, hit]);
+    }
+    if (!mounted || gen != _jumpGeneration) return;
+    setState(() => _highlightId = hit.id);
+    _highlightTimer?.cancel();
+    _highlightTimer = Timer(const Duration(milliseconds: 2500), () {
+      if (mounted) setState(() => _highlightId = null);
+    });
+    // The list is lazy: walk from the newest end towards older messages until
+    // the hit is built, then centre it.
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted || gen != _jumpGeneration || !_scroll.hasClients) return;
+    if (_anchors[hit.id] == null) _scroll.jumpTo(0);
+    for (var step = 0; step < 400; step++) {
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted || gen != _jumpGeneration || !_scroll.hasClients) return;
+      final ctx = _anchors[hit.id];
+      if (ctx != null && ctx.mounted) {
+        await Scrollable.ensureVisible(
+          ctx,
+          alignment: 0.5,
+          duration: const Duration(milliseconds: 250),
+        );
+        return;
+      }
+      final pos = _scroll.position;
+      if (pos.pixels >= pos.maxScrollExtent) return;
+      _scroll.jumpTo(
+        (pos.pixels + pos.viewportDimension * 0.8).clamp(0.0, pos.maxScrollExtent),
+      );
+    }
+  }
+
   @override
   void initState() {
     super.initState();
+    _search = AiChatSearchController(
+      local: (q, r) => ref
+          .read(aiChatServiceProvider)
+          .searchLocal(q, threadId: widget.threadId, range: r),
+      archive: ref.read(aiArchiveSearchProvider),
+      threadId: widget.threadId,
+    )..addListener(_onSearchResults);
+    registerSearchTarget();
+    final focus = widget.focusMessage;
+    if (focus != null || widget.initialQuery.isNotEmpty || !widget.initialRange.isOpen) {
+      _searchOpen = true;
+      _pendingFocusId = focus?.id;
+      _searchText.text = widget.initialQuery;
+      _search
+        ..query = widget.initialQuery
+        ..range = widget.initialRange;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (focus != null) unawaited(_jumpTo(focus));
+        if (_search.active) unawaited(_search.run());
+      });
+    }
     _file = widget.initialFile;
     _scroll.addListener(() {
       if (_scroll.hasClients &&
@@ -68,6 +224,13 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen> {
 
   @override
   void dispose() {
+    unregisterSearchTarget();
+    _highlightTimer?.cancel();
+    _search
+      ..removeListener(_onSearchResults)
+      ..dispose();
+    _searchText.dispose();
+    _searchFocus.dispose();
     _input.dispose();
     _scroll.dispose();
     _focus.dispose();
@@ -294,7 +457,18 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen> {
         ref.watch(aiHubUnreachableProvider) &&
         (ref.watch(aiQueuedJobCountProvider).asData?.value ?? 0) > 0;
     return Scaffold(
-      appBar: AppBar(title: const Text('Assistant chat')),
+      appBar: AppBar(
+        title: const Text('Assistant chat'),
+        actions: [
+          if (ready && !_searchOpen)
+            IconButton(
+              key: const ValueKey('ai-chat-search'),
+              tooltip: 'Search in this chat',
+              icon: const Icon(Icons.search),
+              onPressed: openSearch,
+            ),
+        ],
+      ),
       body: !ready
           ? const AiHubRequired()
           : Column(
@@ -310,6 +484,38 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen> {
                       textAlign: TextAlign.center,
                     ),
                   ),
+                if (_searchOpen) ...[
+                  AiSearchBar(
+                    controller: _search,
+                    text: _searchText,
+                    focusNode: _searchFocus,
+                    hint: 'Search in this chat',
+                    onClose: _closeSearch,
+                    // Enter goes to the next older hit, like the arrow.
+                    onSubmitted: (_) => _stepHit(true),
+                    trailing: [
+                      Text(
+                        _hits.isEmpty ? '0/0' : '${_hitIndex + 1}/${_hits.length}',
+                        key: const ValueKey('ai-search-count'),
+                      ),
+                      IconButton(
+                        key: const ValueKey('ai-search-prev'),
+                        tooltip: 'Older match',
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.keyboard_arrow_up),
+                        onPressed: _hits.isEmpty ? null : () => _stepHit(true),
+                      ),
+                      IconButton(
+                        key: const ValueKey('ai-search-next'),
+                        tooltip: 'Newer match',
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.keyboard_arrow_down),
+                        onPressed: _hits.isEmpty ? null : () => _stepHit(false),
+                      ),
+                    ],
+                  ),
+                  AiSearchStatus(controller: _search),
+                ],
                 Expanded(child: _messages()),
                 AiProgressBar(threadId: widget.threadId),
                 _inputArea(context),
@@ -431,7 +637,11 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen> {
                 final m = items[i];
                 return KeyedSubtree(
                   key: ValueKey('ai-msg-${m.id}'),
-                  child: switch (m.kind) {
+                  child: _MessageAnchor(
+                    id: m.id,
+                    anchors: _anchors,
+                    highlighted: m.id == _highlightId,
+                    child: switch (m.kind) {
                     AiMessageKind.photo => AiPhotoBubble(message: m),
                     AiMessageKind.status => AiStatusLine(
                       message: m,
@@ -458,6 +668,7 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen> {
                     ),
                     _ => AiTextBubble(message: m),
                   },
+                  ),
                 );
               },
             ),
@@ -714,6 +925,63 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen> {
           icon: const Icon(Icons.table_chart_outlined),
         ),
       ],
+    );
+  }
+}
+
+/// Always around a message (so the card below never changes place in the
+/// tree): records where the message is built, for the search's jump, and
+/// lights it up while it is the hit just jumped to.
+class _MessageAnchor extends StatefulWidget {
+  const _MessageAnchor({
+    required this.id,
+    required this.anchors,
+    required this.highlighted,
+    required this.child,
+  });
+
+  final String id;
+  final Map<String, BuildContext> anchors;
+  final bool highlighted;
+  final Widget child;
+
+  @override
+  State<_MessageAnchor> createState() => _MessageAnchorState();
+}
+
+class _MessageAnchorState extends State<_MessageAnchor> {
+  @override
+  void initState() {
+    super.initState();
+    widget.anchors[widget.id] = context;
+  }
+
+  @override
+  void didUpdateWidget(_MessageAnchor old) {
+    super.didUpdateWidget(old);
+    if (old.id != widget.id && identical(old.anchors[old.id], context)) {
+      old.anchors.remove(old.id);
+    }
+    widget.anchors[widget.id] = context;
+  }
+
+  @override
+  void dispose() {
+    if (identical(widget.anchors[widget.id], context)) widget.anchors.remove(widget.id);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    // No key here: a changing key would rebuild the card (losing its edits).
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 250),
+      decoration: BoxDecoration(
+        color: widget.highlighted ? cs.primary.withValues(alpha: 0.14) : Colors.transparent,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: widget.child,
     );
   }
 }

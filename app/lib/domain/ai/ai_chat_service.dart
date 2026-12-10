@@ -8,6 +8,7 @@ import '../../core/text_rules.dart';
 import '../../core/time_codec.dart';
 import '../../data/database.dart';
 import 'ai_protocol.dart';
+import 'chat_search.dart';
 
 /// Longest chat message, in characters.
 const kMaxChatTextLength = 8000;
@@ -154,6 +155,28 @@ class AiChatService {
             ..limit(limit))
           .watch()
           .map((rows) => rows.reversed.toList());
+
+  /// This device's messages matching [query] / [range] (all chats, or
+  /// [threadId]), best first (`searchChatDocs`, the hub's rule too).
+  Future<List<AiMessage>> searchLocal(
+    String query, {
+    String? threadId,
+    ChatDateRange range = const ChatDateRange(),
+    int limit = 100,
+  }) async {
+    final from = range.fromUtc;
+    final rows =
+        await (db.select(db.aiMessagesTable)..where(
+              (t) =>
+                  t.kind.isNotIn(kChatSearchSkippedKinds) &
+                  (threadId == null ? const Constant(true) : t.threadId.equals(threadId)) &
+                  (from == null
+                      ? const Constant(true)
+                      : t.createdAt.isBiggerOrEqualValue(dateTimeToDb(from)!)),
+            ))
+            .get();
+    return mergeChatHits(rows, query, range: range, limit: limit);
+  }
 
   /// "Load older": up to [limit] messages created before [beforeCreatedAt]
   /// (the createdAt text of the oldest message shown), oldest first.

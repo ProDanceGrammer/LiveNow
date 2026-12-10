@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:livenow/data/sync/http_transport.dart';
 import 'package:livenow/data/sync/sync_peers.dart';
 import 'package:livenow/data/sync/sync_server.dart';
+import 'package:livenow/domain/ai/chat_search.dart';
 import 'package:livenow/domain/sync/sync_crypto.dart';
 import 'package:livenow/domain/sync/sync_protocol.dart';
 import 'package:livenow/hub/ai_hub_reads.dart';
@@ -153,6 +154,50 @@ void main() {
       final none = await transport.fetchAiHistory('nope');
       expect(none.messages, isEmpty);
       expect(none.more, isFalse);
+    });
+
+    test('search: the device rule over the archive, all chats or one, dates, '
+        'status rows never; bad input is a 400', () async {
+      Future<void> row(String id, String thread, String kind, String body, String json, String at) =>
+          pc.exec(
+            'INSERT INTO ai_messages (id, thread_id, kind, body, content_json, created_at, updated_at) '
+            'VALUES (?, ?, ?, ?, ?, ?, ?)',
+            [id, thread, kind, body, json, at, at],
+          );
+      await msg('s1-aaaaaaaa', 'T1', '2026-01-01T00:00:00.000000Z');
+      await row(
+        'd1-aaaaaaaa',
+        'T2',
+        'draft',
+        'Чернетка чека',
+        '{"v":1,"at":"2025-12-20T10:00:00.000Z","merchant":"BIM",'
+            '"lines":[{"name":"Lavash","category_name":"Хліб","amount":62.5}]}',
+        '2026-01-05T00:00:00.000000Z',
+      );
+      await row('st-aaaaaaaa', 'T2', 'status', 'Хліб', '{}', '2026-01-06T00:00:00.000000Z');
+
+      List<Object?> ids(List<Map<String, Object?>> rows) => [for (final r in rows) r['id']];
+      expect(ids(await transport.fetchAiSearch('хліб')), ['d1-aaaaaaaa'], reason: 'category name, any case');
+      expect(ids(await transport.fetchAiSearch('62.5')), ['d1-aaaaaaaa'], reason: 'an amount');
+      expect(ids(await transport.fetchAiSearch('хліб', threadId: 'T1')), isEmpty);
+      // An empty query with a date filter: the receipt's day finds the draft
+      // (sent weeks later), the plain message of another day is out.
+      final dec20 = ChatDateRange(
+        fromUtc: DateTime.utc(2025, 12, 20),
+        toUtc: DateTime.utc(2025, 12, 21),
+      );
+      expect(ids(await transport.fetchAiSearch('', range: dec20)), ['d1-aaaaaaaa']);
+      expect(
+        ids(await transport.fetchAiSearch('text', range: const ChatDateRange())),
+        ['s1-aaaaaaaa'],
+      );
+
+      await expectLater(
+        transport.fetchAiSearch('x' * 201),
+        throwsA(isA<HttpException>()),
+      );
+      server.ai = null;
+      await expectLater(transport.fetchAiSearch('x'), throwsA(isA<AiUnavailable>()));
     });
 
     test('blob: ok, missing, traversal id', () async {
