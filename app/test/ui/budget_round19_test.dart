@@ -196,6 +196,10 @@ void main() {
       await settle(tester);
       await tester.pump(const Duration(milliseconds: 400));
       expect(find.text('Sub-categories'), findsOneWidget);
+      // Unsaved: no sub-categories yet (a null id once listed every top-level
+      // category here).
+      expect(find.byKey(ValueKey('category-sub-$catFood')), findsNothing);
+      expect(find.byKey(ValueKey('category-sub-$catRent')), findsNothing);
       await tester.enterText(
         find.byKey(const ValueKey('category-name')),
         'Groceries',

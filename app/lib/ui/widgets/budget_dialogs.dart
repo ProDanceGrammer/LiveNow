@@ -1026,8 +1026,13 @@ class _BudgetCategoryDialogState extends ConsumerState<BudgetCategoryDialog> {
     DropdownMenuItem<String?> noneItem(String text) =>
         DropdownMenuItem<String?>(value: null, child: Text(text));
 
-    final children = [for (final c in cats) if (c.parentId == id) c]
-      ..sort((a, b) => compareIgnoringEmoji(a.name, b.name));
+    // An unsaved category has no children (a null id would match every
+    // top-level category, whose parentId is null too).
+    final children = [
+      if (id != null)
+        for (final c in cats)
+          if (c.parentId == id) c,
+    ]..sort((a, b) => compareIgnoringEmoji(a.name, b.name));
     // Account to count / use: directly under the price and units fields.
     final accountFields = <Widget>[
       _gap,
