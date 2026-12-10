@@ -856,8 +856,14 @@ class AiJobRunner {
           ov['misread'] = true;
           continue;
         }
-        if (e.categoryId != null) {
+        if (e.newPlace != null && (e.newName ?? '').trim().isNotEmpty) {
+          // A new category at the place the user picked (wins over a group).
+          ov.remove('category_id');
+          ov['new_name'] = e.newName!.trim();
+          ov['new_place'] = e.newPlace!.toJson();
+        } else if (e.categoryId != null) {
           ov['category_id'] = e.categoryId;
+          ov.remove('new_place');
           // Picked by hand in the list: the next receipt starts from it.
           final line = _lineOf(d, e.index);
           if (line != null &&
@@ -869,7 +875,9 @@ class AiJobRunner {
           // A category chosen by hand replaces an earlier "create" request.
           if (e.newName == null) ov.remove('new_name');
         }
-        if (e.newName != null && e.newName!.trim().isNotEmpty) ov['new_name'] = e.newName!.trim();
+        if (e.newPlace == null && e.newName != null && e.newName!.trim().isNotEmpty) {
+          ov['new_name'] = e.newName!.trim();
+        }
         if (e.quantity != null) ov['quantity'] = e.quantity;
         if (e.unitPrice != null) ov['unit_price'] = e.unitPrice;
         if (e.unit == 'piece' || e.unit == 'kilogram') ov['unit'] = e.unit;
@@ -968,6 +976,16 @@ class AiJobRunner {
     } else if (id.startsWith('cat:')) {
       final line = _lineOf(d, int.tryParse(id.substring(4)));
       if (line == null) return true;
+      // A NEW category at the place the user picked in the app (any parent
+      // that can hold sub-categories, the top level, or new parents).
+      final placed = parsePlaceAnswerId(q.answerId);
+      if (placed != null) {
+        final ov = _lineOv(d, line.index);
+        ov.remove('category_id');
+        ov['new_name'] = placed.name;
+        ov['new_place'] = placed.place.toJson();
+        return true;
+      }
       // "Створити «Чорнослив» у «Їжа»": a NEW category under an existing group.
       // A tapped option names its group by id (`create:<id>`): two groups can
       // share a name; typed text still finds it by name.
@@ -981,6 +999,7 @@ class AiJobRunner {
           final ov = _lineOv(d, line.index);
           ov['category_id'] = group.id;
           ov['new_name'] = create.group(1)!.trim();
+          ov.remove('new_place');
           return true;
         }
       }
@@ -1004,7 +1023,9 @@ class AiJobRunner {
       if (!_askedInGroup(d, line.index) && !await _isGroup(categoryId)) {
         await _aliases.remember(line.name, categoryId: categoryId);
       }
-      _lineOv(d, line.index)['category_id'] = categoryId;
+      _lineOv(d, line.index)
+        ..['category_id'] = categoryId
+        ..remove('new_place');
     } else if (id == 'seen') {
       final pick = q.answerId ??
           (RegExp('залишити|leave', caseSensitive: false).hasMatch(a)
@@ -1164,6 +1185,16 @@ class AiJobRunner {
     await _step(job, JobSteps.saving);
     final payload = JobPayload.decode(job.payloadJson);
     final failure = await db.transaction<String?>(() async {
+      // New parents the user chose for a new category are created first (the
+      // plan needs them); a failed validation below deletes them again.
+      final createdParents = <String>[];
+      final placedBefore = <DraftLine, (String?, List<String>)>{};
+      for (final l in lines) {
+        if (l.newParents.isEmpty) continue;
+        placedBefore[l] = (l.oneOffGroupId, l.newParents);
+        l.oneOffGroupId = await _ensureParentChain(l.oneOffGroupId, l.newParents, createdParents);
+        l.newParents = const [];
+      }
       // Plans + validation first: an error writes nothing.
       final plans = <int, PricePlan?>{};
       final planned = <PlannedTransaction>[];
@@ -1243,6 +1274,14 @@ class AiJobRunner {
         expectedTotal: everything && !d.mismatchAccepted ? d.sum?.expected : null,
       );
       if (!result.ok) {
+        for (final id in createdParents.reversed) {
+          await (db.delete(db.budgetCategoriesTable)..where((t) => t.id.equals(id))).go();
+        }
+        for (final e in placedBefore.entries) {
+          e.key
+            ..oneOffGroupId = e.value.$1
+            ..newParents = e.value.$2;
+        }
         return [for (final e in result.errors) '${e.code}: ${e.message}'].join('\n');
       }
 
@@ -1254,6 +1293,16 @@ class AiJobRunner {
         summary: 'Чек ${d.merchant ?? ''}'.trim(),
       );
       d.batchId = batchId;
+      // Before everything else in the journal: undo (backwards) removes the
+      // new leaves first, these parents last.
+      for (var k = 0; k < createdParents.length; k++) {
+        await _batches.record(
+          batchId,
+          position: -1000 + k,
+          entityType: AiEntity.category,
+          entityId: createdParents[k],
+        );
+      }
       final actionId = await _ensureAction(job, d, batchId);
       final leafOf = <int, String>{};
       for (final l in lines) {
@@ -1384,6 +1433,44 @@ class AiJobRunner {
 
   /// The price plan of a line: null when the category is used as it is
   /// (snacks, budget / percent categories).
+  /// The category under [anchorId] (null = top level) reached through [names],
+  /// top-down: a same-name child without transactions is reused, a missing
+  /// one created (its id added to [created]). Returns the last one's id.
+  Future<String> _ensureParentChain(
+    String? anchorId,
+    List<String> names,
+    List<String> created,
+  ) async {
+    var parent = anchorId;
+    for (final raw in names.take(NewCategoryPlace.maxNewParents)) {
+      final key = normalizeReceiptText(raw);
+      final siblings = await (db.select(db.budgetCategoriesTable)
+            ..where((t) => parent == null ? t.parentId.isNull() : t.parentId.equals(parent)))
+          .get();
+      String? reuse;
+      for (final s in siblings) {
+        if (normalizeReceiptText(s.name) == key && await _txCount(s.id) == 0) {
+          reuse = s.id;
+          break;
+        }
+      }
+      if (reuse == null) {
+        reuse = await _budget.saveCategory(CategoryInput(name: raw.trim(), parentId: parent));
+        created.add(reuse);
+      }
+      parent = reuse;
+    }
+    return parent!;
+  }
+
+  Future<int> _txCount(String categoryId) async => (await db
+          .customSelect(
+            'SELECT COUNT(*) AS n FROM budget_transactions WHERE category_id = ?',
+            variables: [Variable.withString(categoryId)],
+          )
+          .getSingle())
+      .read<int>('n');
+
   Future<PricePlan?> _planFor(DraftLine l, DraftCard d) async {
     if (l.snacks || l.unit == 'month' || l.unit == 'percent') return null;
     final price = l.unitPrice;
@@ -3020,7 +3107,9 @@ class AiJobRunner {
             apply = false;
           } else {
             await _aliases.remember(line.name, categoryId: id);
-            _lineOv(d, line.index)['category_id'] = id;
+            _lineOv(d, line.index)
+              ..['category_id'] = id
+              ..remove('new_place');
             say = 'Категорію змінено, запам’ятав для «${line.name}».';
           }
         }

@@ -104,6 +104,7 @@ class DraftLine {
     this.snacks = false,
     this.oneOffGroupId,
     this.oneOffName,
+    this.newParents = const [],
     this.uaName,
     this.confidence,
     this.committed = false,
@@ -148,6 +149,11 @@ class DraftLine {
   /// at the top level. The transaction keeps the line's own name.
   String? oneOffName;
 
+  /// New parent categories the user chose for this line's new category,
+  /// top-down under [oneOffGroupId] (null = the top level): created at Confirm,
+  /// then the new leaf under the last one.
+  List<String> newParents;
+
   /// The product in the user's language, when the assistant translated it (also
   /// the name of a new category).
   String? uaName;
@@ -188,6 +194,7 @@ class DraftLine {
     'snacks': snacks,
     'one_off_group_id': oneOffGroupId,
     'one_off_name': oneOffName,
+    if (newParents.isNotEmpty) 'new_parents': newParents,
     'ua_name': uaName,
     'confidence': confidence,
     'committed': committed,
@@ -220,6 +227,10 @@ class DraftLine {
     snacks: j['snacks'] == true,
     oneOffGroupId: _s(j['one_off_group_id']),
     oneOffName: _s(j['one_off_name']),
+    newParents: [
+      if (j['new_parents'] is List)
+        for (final n in j['new_parents'] as List) '$n',
+    ],
     uaName: _s(j['ua_name']),
     confidence: _d(j['confidence']),
     committed: j['committed'] == true,

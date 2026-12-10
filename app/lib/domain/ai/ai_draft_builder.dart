@@ -233,17 +233,21 @@ class _Ctx {
     overrides['lines'] = lines;
   }
 
-  /// A twin line takes the category choice (`category_id`, `new_name`) of its
-  /// first line, unless it has a choice of its own. Stored in the overrides.
+  /// A twin line takes the category choice (`category_id`, `new_name`,
+  /// `new_place`) of its first line, unless it has a choice of its own.
+  /// Stored in the overrides.
   void inheritCategory(int from, int to) {
     final src = lineOv(from);
-    if (src['category_id'] == null || lineOv(to)['category_id'] != null) return;
+    final dst = lineOv(to);
+    if (src['category_id'] == null && src['new_place'] == null) return;
+    if (dst['category_id'] != null || dst['new_place'] != null) return;
     final lines = overrides['lines'] is Map
         ? Map<String, dynamic>.from(overrides['lines'] as Map)
         : <String, dynamic>{};
     final own = lines['$to'] is Map ? Map<String, dynamic>.from(lines['$to'] as Map) : <String, dynamic>{};
-    own['category_id'] = src['category_id'];
+    if (src['category_id'] != null) own['category_id'] = src['category_id'];
     if (src['new_name'] != null) own['new_name'] = src['new_name'];
+    if (src['new_place'] != null) own['new_place'] = src['new_place'];
     lines['$to'] = own;
     overrides['lines'] = lines;
   }
@@ -696,8 +700,14 @@ class DraftBuilder {
           lines.add(old);
           continue;
         }
-        if (a.categoryId != null) ctx.seedLineOv(idx, 'category_id', a.categoryId!);
-        if (a.categoryId != null && a.newName != null) ctx.seedLineOv(idx, 'new_name', a.newName!);
+        if (a.newPlace != null) {
+          // A new category at the place the user picked.
+          ctx.seedLineOv(idx, 'new_place', a.newPlace!.toJson());
+          ctx.seedLineOv(idx, 'new_name', a.newName ?? a.name);
+        } else {
+          if (a.categoryId != null) ctx.seedLineOv(idx, 'category_id', a.categoryId!);
+          if (a.categoryId != null && a.newName != null) ctx.seedLineOv(idx, 'new_name', a.newName!);
+        }
         final line = DraftLine(
           index: idx,
           raw: a.name,
@@ -1150,6 +1160,21 @@ class DraftBuilder {
     final unitEdit = ov['unit'];
     if (unitEdit == 'piece' || unitEdit == 'kilogram') line.unit = unitEdit as String;
 
+    // A NEW category at the place the user picked (an existing parent, the top
+    // level, or new parents created first): pieces, like a named category.
+    final place = ov['category_id'] == null ? NewCategoryPlace.fromJson(ov['new_place']) : null;
+    final placeName = (ov['new_name'] ?? '').toString().trim();
+    if (place != null && placeName.isNotEmpty) {
+      if (!(q != null && q > 0)) {
+        final pieces = line.unit == 'piece' && (line.quantity ?? 0) > 0 ? line.quantity! : 1.0;
+        line.quantity = pieces;
+        if (price == null) line.unitPrice = line.amount / pieces;
+      }
+      if (unitEdit != 'kilogram') line.unit = 'piece';
+      await _finishInPlace(ctx, line, placeName, place);
+      return;
+    }
+
     // A category named by the message: pieces (the OCR quantity, else 1) at the
     // line's amount, never a weight question.
     final msg = ctx.msgCat;
@@ -1304,6 +1329,50 @@ class DraftBuilder {
     } else {
       line.categoryId = msg.parent?.id;
       line.categoryName = plan.newLeaf?.name ?? msg.newName;
+    }
+  }
+
+  /// A new leaf [name] at the [place] the user chose. Under an existing parent
+  /// (or the top level) it is planned now (a same-name sibling is reused); new
+  /// parents do not exist before Confirm, so the line keeps them
+  /// ([DraftLine.newParents]) and the commit creates them first.
+  Future<void> _finishInPlace(
+    _Ctx ctx,
+    DraftLine line,
+    String name,
+    NewCategoryPlace place,
+  ) async {
+    final count = ctx.defaultCount!;
+    final fx = ctx.fx(count, ctx.useAccount ?? count);
+    line.countAccountId = count.id;
+    line.rateCount = fx.rateCount;
+    line.rateInteract = fx.rateInteract;
+    // A parent deleted meanwhile: the top level.
+    final anchor = ctx.byId[place.anchorId];
+    line.oneOffGroupId = anchor?.id;
+    line.oneOffName = name;
+    line.newParents = place.newParents;
+    if (place.newParents.isNotEmpty) {
+      line.categoryId = null;
+      line.categoryName = name;
+      line.newCategory = true;
+      return;
+    }
+    final plan = await planner.planOneOff(
+      name: name,
+      groupId: anchor?.id,
+      cost: line.unitPrice!,
+      accountCountId: count.id,
+      accountUseId: ctx.useAccount?.id,
+      anyPrice: true,
+    );
+    _applyPlanFlags(line, plan);
+    if (plan.kind == PlanKind.reuseLeaf) {
+      line.categoryId = plan.leafId;
+      line.categoryName = ctx.byId[plan.leafId]?.name ?? name;
+    } else {
+      line.categoryId = anchor?.id;
+      line.categoryName = plan.newLeaf?.name ?? name;
     }
   }
 

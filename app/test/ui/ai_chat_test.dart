@@ -903,6 +903,54 @@ void main() {
     await tester.pump(const Duration(seconds: 3));
   });
 
+  uiTest('a question\'s "create" option asks where the new category goes; '
+      '"No parent" answers with the place', (tester) async {
+    late String groupId;
+    late String qId;
+    await mount(
+      tester,
+      AiChatScreenForTest.of(() => thread),
+      seed: () async {
+        final seed = Seed(db);
+        groupId = await seed.group('Food');
+        await seed.leaf('Cheese', price: 10, parentId: groupId);
+        final job = await insertJob(AiJobState.needsInput, AiStage.waiting);
+        qId = await insertMessage(
+          kind: AiMessageKind.question,
+          jobId: job,
+          json: {
+            'v': 1,
+            'questions': [
+              {
+                'id': 'cat:0',
+                'text': 'Яка категорія для «Кетчуп»?',
+                'options': ['Створити «Кетчуп» у «Food»'],
+                'option_ids': ['create:$groupId'],
+              },
+            ],
+          },
+        );
+      },
+    );
+    await tester.tap(find.text('Створити «Кетчуп» у «Food»'));
+    await tester.pumpAndSettle();
+    await settle(tester);
+    expect(find.byKey(const ValueKey('place-picker')), findsOneWidget);
+    expect(find.byKey(const ValueKey('place-suggested')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('place-top')));
+    // Sent: "Sending your answer…" runs its bar, so no pumpAndSettle here.
+    await tester.pump();
+    await settle(tester);
+    final card = (await tester.runAsync(
+      () => (db.select(db.aiMessagesTable)..where((t) => t.id.equals(qId))).getSingle(),
+    ))!;
+    final q = ((jsonDecode(card.contentJson) as Map)['questions'] as List).single as Map;
+    expect(q['answer'], 'Створити «Кетчуп» без батьківської категорії');
+    final placed = parsePlaceAnswerId(q['answer_id'] as String?)!;
+    expect(placed.name, 'Кетчуп');
+    expect(placed.place.isTopLevel, isTrue);
+  });
+
   uiTest('draft card: delete a misread line (undo, delete again), add a line, Confirm sends both', (
     tester,
   ) async {
@@ -1112,7 +1160,12 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('ai-chooser-create')));
     await tester.pumpAndSettle();
-    expect(find.text('Prunes (new)'), findsOneWidget);
+    await settle(tester);
+    // Where it goes: the group the assistant suggests.
+    expect(find.byKey(const ValueKey('place-picker')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('place-suggested')));
+    await tester.pumpAndSettle();
+    expect(find.text('Prunes (new, in Food)'), findsOneWidget);
 
     await tester.tap(find.byKey(const ValueKey('ai-cell-qty-1')));
     await tester.pump();
@@ -1122,12 +1175,13 @@ void main() {
     await tester.pump();
 
     await hubInsertsRowBelow(tester);
-    expect(find.text('Prunes (new)'), findsOneWidget);
+    expect(find.text('Prunes (new, in Food)'), findsOneWidget);
     final d = await sentDecision(tester);
     expect(d.edits.map((e) => e.index).toSet(), {0, 1});
     final first = d.edits.firstWhere((e) => e.index == 0);
     expect(first.newName, 'Prunes');
     expect(first.categoryId, groupId);
+    expect(first.newPlace, NewCategoryPlace(anchorId: groupId));
     expect(d.edits.firstWhere((e) => e.index == 1).quantity, 2);
   });
 
@@ -1227,7 +1281,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.descendant(of: find.byKey(const ValueKey('ai-cell-cat-0')), matching: find.text('Cheese')), findsOneWidget);
 
-    // A name that exists nowhere: create it in the group.
+    // A name that exists nowhere: create it inside a NEW parent, which itself
+    // goes under the group.
     await tester.tap(find.byKey(const ValueKey('ai-cell-cat-0')));
     await tester.pumpAndSettle();
     await settle(tester);
@@ -1235,11 +1290,24 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('ai-chooser-create')));
     await tester.pumpAndSettle();
-    expect(find.text('Prunes (new)'), findsOneWidget);
+    await settle(tester);
+    await tester.tap(find.byKey(const ValueKey('place-new-parent')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('place-new-parent-name')), 'Dried fruit');
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('place-new-parent-next')));
+    await tester.pumpAndSettle();
+    await settle(tester);
+    expect(find.text('Where does the new parent «Dried fruit» go?'), findsOneWidget);
+    await tester.tap(find.byKey(ValueKey('place-parent-$groupId')).last);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('place-picker')), findsNothing, reason: 'both steps closed');
+    expect(find.text('Prunes (new, in Food › Dried fruit (new))'), findsOneWidget);
 
     final d = await sentDecision(tester);
-    expect(d.edits.single.categoryId, groupId, reason: 'the group the new category goes in');
+    expect(d.edits.single.categoryId, groupId, reason: 'an older hub reads the group');
     expect(d.edits.single.newName, 'Prunes');
+    expect(d.edits.single.newPlace, NewCategoryPlace(anchorId: groupId, newParents: const ['Dried fruit']));
   });
 
   uiTest('a receipt that was saved before shows the saved lines', (tester) async {

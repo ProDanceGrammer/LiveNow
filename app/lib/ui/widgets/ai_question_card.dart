@@ -3,8 +3,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../data/database.dart';
 import '../../domain/ai/ai_draft.dart';
+import '../../domain/ai/ai_draft_builder.dart' show kCreateOption;
 import '../../domain/ai/ai_protocol.dart';
 import '../ai_providers.dart';
+import 'ai_category_place_picker.dart';
 import 'ai_line_details_sheet.dart';
 import 'ai_message_widgets.dart';
 import 'app_toast.dart';
@@ -118,6 +120,28 @@ class _QuestionRowState extends ConsumerState<_QuestionRow> {
     }
   }
 
+  /// A tapped option. "Створити «X» у «…»" (`create:<group>`) first asks
+  /// where the new category goes (the assistant's group is suggested).
+  Future<void> _tapOption(int i) async {
+    final id = _idOf(i);
+    final label = widget.question.options[i];
+    final m = id != null && id.startsWith('create:') ? kCreateOption.firstMatch(label) : null;
+    if (m == null) return _answer(label, optionId: id);
+    final name = m.group(1)!.trim();
+    final picked = await showCategoryPlacePicker(
+      context,
+      newName: name,
+      suggestedParentId: id!.substring(7),
+    );
+    if (picked == null || !mounted) return;
+    await _answer(
+      picked.place.isTopLevel
+          ? 'Створити «$name» без батьківської категорії'
+          : 'Створити «$name» у «${picked.label}»',
+      optionId: placeAnswerId(name, picked.place),
+    );
+  }
+
   /// The id of option [i] (see `Question.optionIds`), when the card has ids.
   String? _idOf(int i) {
     final ids = widget.question.optionIds;
@@ -217,7 +241,7 @@ class _QuestionRowState extends ConsumerState<_QuestionRow> {
                     icon: const Icon(Icons.info_outline, size: 18),
                     onPressed: _openDetails,
                   ),
-                  onTap: () => _answer(q.options[i], optionId: _idOf(i)),
+                  onTap: () => _tapOption(i),
                 ),
               ),
           if (q.options.isNotEmpty)
@@ -237,7 +261,7 @@ class _QuestionRowState extends ConsumerState<_QuestionRow> {
                     side: q.recommended == i
                         ? BorderSide(color: cs.primary)
                         : null,
-                    onPressed: () => _answer(q.options[i], optionId: _idOf(i)),
+                    onPressed: () => _tapOption(i),
                   ),
               ],
             ),

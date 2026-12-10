@@ -180,6 +180,7 @@ class _AiDraftCardState extends ConsumerState<AiDraftCard> {
     bool category = false,
     String? categoryId,
     String? newName,
+    NewCategoryPlace? newPlace,
     double? quantity,
     double? unitPrice,
     String? unit,
@@ -189,6 +190,7 @@ class _AiDraftCardState extends ConsumerState<AiDraftCard> {
       index: line.index,
       categoryId: category ? categoryId : p?.categoryId,
       newName: category ? newName : p?.newName,
+      newPlace: category ? newPlace : p?.newPlace,
       quantity: quantity ?? p?.quantity,
       unitPrice: unitPrice ?? p?.unitPrice,
       unit: unit ?? p?.unit,
@@ -206,6 +208,7 @@ class _AiDraftCardState extends ConsumerState<AiDraftCard> {
         index: line.index,
         categoryId: p?.categoryId,
         newName: p?.newName,
+        newPlace: p?.newPlace,
         quantity: p?.quantity,
         unitPrice: p?.unitPrice,
         unit: p?.unit,
@@ -219,6 +222,7 @@ class _AiDraftCardState extends ConsumerState<AiDraftCard> {
     if (p == null) return;
     final plain = p.categoryId == null &&
         p.newName == null &&
+        p.newPlace == null &&
         p.quantity == null &&
         p.unitPrice == null &&
         p.unit == null;
@@ -230,6 +234,7 @@ class _AiDraftCardState extends ConsumerState<AiDraftCard> {
               index: p.index,
               categoryId: p.categoryId,
               newName: p.newName,
+              newPlace: p.newPlace,
               quantity: p.quantity,
               unitPrice: p.unitPrice,
               unit: p.unit,
@@ -243,16 +248,22 @@ class _AiDraftCardState extends ConsumerState<AiDraftCard> {
       builder: (_) => _AddLineDialog(currency: currency),
     );
     if (r == null || !mounted) return;
+    final cat = r.category;
     _store.addLine(
       AddedLine(
         name: r.name,
         amount: r.amount,
-        categoryId: r.category?.id,
-        newName: r.category?.newName,
+        categoryId: cat == null ? null : (cat.place == null ? cat.id : cat.place!.anchorId),
+        newName: cat?.newName,
+        newPlace: cat?.place,
       ),
-      r.category == null
+      cat == null
           ? null
-          : (r.category!.newName == null ? r.category!.name : '${r.category!.newName} (new)'),
+          : cat.newName == null
+          ? cat.name
+          : cat.placeLabel == null
+          ? '${cat.newName} (new)'
+          : '${cat.newName} (new, in ${cat.placeLabel})',
     );
   }
 
@@ -300,14 +311,22 @@ class _AiDraftCardState extends ConsumerState<AiDraftCard> {
     final names = <int, String>{};
     for (final l in [line, ...twins]) {
       // A twin keeps a category the user already chose for it.
-      if (l != line && _edits[l.index]?.categoryId != null) continue;
+      if (l != line && (_edits[l.index]?.categoryId != null || _edits[l.index]?.newPlace != null)) {
+        continue;
+      }
       edits[l.index] = _merged(
         l,
         category: true,
-        categoryId: r.id,
+        // An older hub reads only the group: the place's own parent.
+        categoryId: r.place == null ? r.id : r.place!.anchorId,
         newName: r.newName,
+        newPlace: r.place,
       );
-      names[l.index] = r.newName == null ? r.name : '${r.newName} (new)';
+      names[l.index] = r.newName == null
+          ? r.name
+          : r.placeLabel == null
+          ? '${r.newName} (new)'
+          : '${r.newName} (new, in ${r.placeLabel})';
     }
     _store.apply(edits: edits, categoryNames: names);
   }

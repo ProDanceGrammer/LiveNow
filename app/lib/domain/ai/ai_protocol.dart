@@ -235,9 +235,83 @@ class ConfirmDecision {
   );
 }
 
+/// Where a NEW category goes, as the user chose it: under the existing
+/// category [anchorId] (null = the top level), inside the NEW parents
+/// [newParents] created there first, top-down (the new category goes under the
+/// last one). `{}` in JSON = the top level, no new parents.
+class NewCategoryPlace {
+  const NewCategoryPlace({this.anchorId, this.newParents = const []});
+
+  /// Deepest chain of new parents taken (a guard against silly input).
+  static const maxNewParents = 5;
+  static const maxNameLength = 200;
+
+  final String? anchorId;
+  final List<String> newParents;
+
+  bool get isTopLevel => anchorId == null && newParents.isEmpty;
+
+  /// This place with [name] as one more new parent at its end.
+  NewCategoryPlace withNewParent(String name) =>
+      NewCategoryPlace(anchorId: anchorId, newParents: [...newParents, name]);
+
+  Map<String, dynamic> toJson() => {
+    if (anchorId != null) 'parent_id': anchorId,
+    if (newParents.isNotEmpty) 'new_parents': newParents,
+  };
+
+  /// Tolerant: null for anything that is not a map; bad names are dropped.
+  static NewCategoryPlace? fromJson(Object? j) {
+    if (j is! Map) return null;
+    final a = j['parent_id']?.toString();
+    final names = <String>[
+      if (j['new_parents'] is List)
+        for (final n in j['new_parents'] as List)
+          if (n is String && n.trim().isNotEmpty && n.trim().length <= maxNameLength) n.trim(),
+    ];
+    return NewCategoryPlace(
+      anchorId: a == null || a.isEmpty ? null : a,
+      newParents: names.take(maxNewParents).toList(),
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is NewCategoryPlace &&
+      other.anchorId == anchorId &&
+      other.newParents.join('\u0000') == newParents.join('\u0000');
+
+  @override
+  int get hashCode => Object.hash(anchorId, newParents.join('\u0000'));
+}
+
+/// The answer id of "create «[name]» at [place]" on a category question.
+String placeAnswerId(String name, NewCategoryPlace place) =>
+    'place:${jsonEncode({'name': name, ...place.toJson()})}';
+
+/// [placeAnswerId] read back: the new category's name and its place.
+({String name, NewCategoryPlace place})? parsePlaceAnswerId(String? id) {
+  if (id == null || !id.startsWith('place:')) return null;
+  try {
+    final j = jsonDecode(id.substring(6));
+    if (j is! Map) return null;
+    final name = (j['name'] ?? '').toString().trim();
+    if (name.isEmpty || name.length > NewCategoryPlace.maxNameLength) return null;
+    return (name: name, place: NewCategoryPlace.fromJson(j)!);
+  } catch (_) {
+    return null;
+  }
+}
+
 /// A receipt line the user added by hand: it counts toward the printed total.
 class AddedLine {
-  const AddedLine({required this.name, required this.amount, this.categoryId, this.newName});
+  const AddedLine({
+    required this.name,
+    required this.amount,
+    this.categoryId,
+    this.newName,
+    this.newPlace,
+  });
 
   static const maxEntries = 50;
   static const maxNameLength = 200;
@@ -249,11 +323,15 @@ class AddedLine {
   final String? categoryId;
   final String? newName;
 
+  /// Where the new category [newName] goes (wins over [categoryId]).
+  final NewCategoryPlace? newPlace;
+
   Map<String, dynamic> toJson() => {
     'name': name,
     'amount': amount,
     if (categoryId != null) 'category_id': categoryId,
     if (newName != null) 'new_name': newName,
+    if (newPlace != null) 'new_place': newPlace!.toJson(),
   };
 
   /// Tolerant: malformed entries are skipped, at most [maxEntries] are kept.
@@ -275,6 +353,7 @@ class AddedLine {
           amount: amount.toDouble(),
           categoryId: cat == null || cat.isEmpty ? null : cat,
           newName: nn == null || nn.isEmpty ? null : nn,
+          newPlace: NewCategoryPlace.fromJson(e['new_place']),
         ),
       );
     }
@@ -291,6 +370,7 @@ class LineEdit {
     this.unitPrice,
     this.unit,
     this.newName,
+    this.newPlace,
     this.misread = false,
   });
 
@@ -311,6 +391,10 @@ class LineEdit {
   /// Create a new category of this name under the group [categoryId].
   final String? newName;
 
+  /// Where the new category [newName] goes (wins over [categoryId]; an older
+  /// hub ignores it and uses [categoryId]).
+  final NewCategoryPlace? newPlace;
+
   Map<String, dynamic> toJson() => {
     'i': index,
     'category_id': categoryId,
@@ -318,6 +402,7 @@ class LineEdit {
     'unit_price': unitPrice,
     if (unit != null) 'unit': unit,
     if (newName != null) 'new_name': newName,
+    if (newPlace != null) 'new_place': newPlace!.toJson(),
     if (misread) 'misread': true,
   };
 
@@ -329,6 +414,7 @@ class LineEdit {
     unitPrice: (j['unit_price'] as num?)?.toDouble(),
     unit: j['unit']?.toString(),
     newName: j['new_name']?.toString(),
+    newPlace: NewCategoryPlace.fromJson(j['new_place']),
   );
 }
 

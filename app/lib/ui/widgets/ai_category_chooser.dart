@@ -4,17 +4,25 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'app_search_field.dart';
 import '../../data/database.dart';
 import '../../domain/ai/ai_draft.dart';
+import '../../domain/ai/ai_protocol.dart';
 import '../../domain/ai/category_resolver.dart';
 import '../../domain/budget_rules.dart';
 import '../../domain/search_match.dart';
 import '../dialog_stack.dart';
 import '../providers.dart';
-import '../theme/glass_theme.dart';
+import 'ai_category_place_picker.dart';
 import 'ai_line_details_sheet.dart' show choiceHint;
 
 /// What the chooser returns: an existing category ([newName] null), or a NEW
-/// category [newName] to create under the group [id].
-typedef AiCategoryChoice = ({String id, String name, String? newName});
+/// category [newName] at [place] ([placeLabel] says where; [id] is the place's
+/// existing parent, '' for the top level, for hubs that do not read [place]).
+typedef AiCategoryChoice = ({
+  String id,
+  String name,
+  String? newName,
+  NewCategoryPlace? place,
+  String? placeLabel,
+});
 
 /// The category of one draft line, changed by hand: the categories the assistant
 /// offered (with price and accounts), a live search over every category of the
@@ -41,7 +49,6 @@ class _ChooserState extends ConsumerState<_Chooser> {
   final _accounts = <String, String>{};
   final _byId = <String, BudgetCategory>{};
   final _parents = <String>{};
-  String? _groupId;
   bool _loaded = false;
 
   @override
@@ -115,8 +122,27 @@ class _ChooserState extends ConsumerState<_Chooser> {
     useAccount: _accounts[c.accountUseId],
   );
 
-  void _pick(String id, String name, [String? newName]) =>
-      Navigator.of(context).pop((id: id, name: name, newName: newName));
+  void _pick(String id, String name) => Navigator.of(context).pop(
+    (id: id, name: name, newName: null, place: null, placeLabel: null),
+  );
+
+  /// "Create «[name]»": asks where it goes, then returns it.
+  Future<void> _create(String name, String? suggestedParentId) async {
+    final navigator = Navigator.of(context);
+    final picked = await showCategoryPlacePicker(
+      context,
+      newName: name,
+      suggestedParentId: suggestedParentId,
+    );
+    if (picked == null || !mounted) return;
+    navigator.pop((
+      id: picked.place.anchorId ?? '',
+      name: name,
+      newName: name,
+      place: picked.place,
+      placeLabel: picked.label,
+    ));
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -127,13 +153,12 @@ class _ChooserState extends ConsumerState<_Chooser> {
     final exact = q.isNotEmpty &&
         _all.any((c) => CategoryResolver.nameKey(c.name) == CategoryResolver.nameKey(q));
     final groups = _groups;
-    // The default group: where the best match lives, else the first group.
+    // The suggested parent of a new one: where the best match lives, else the
+    // first group.
     final defaultGroup = results.isNotEmpty ? results.first.parentId : null;
-    final group = groups.any((g) => g.id == _groupId)
-        ? _groupId
-        : (groups.any((g) => g.id == defaultGroup)
-              ? defaultGroup
-              : (groups.isEmpty ? null : groups.first.id));
+    final group = groups.any((g) => g.id == defaultGroup)
+        ? defaultGroup
+        : (groups.isEmpty ? null : groups.first.id);
     return AlertDialog(
       key: const ValueKey('ai-category-chooser'),
       title: Text(widget.line.displayName),
@@ -183,7 +208,7 @@ class _ChooserState extends ConsumerState<_Chooser> {
                             padding: EdgeInsets.symmetric(vertical: 8),
                             child: Text('No category like that.'),
                           ),
-                        if (q.isNotEmpty && !exact && group != null) ...[
+                        if (q.isNotEmpty && !exact) ...[
                           const Divider(),
                           ListTile(
                             key: const ValueKey('ai-chooser-create'),
@@ -191,29 +216,8 @@ class _ChooserState extends ConsumerState<_Chooser> {
                             contentPadding: EdgeInsets.zero,
                             leading: const Icon(Icons.add_circle_outline),
                             title: Text('Create «$q»'),
-                            subtitle: const Text('as a new category in the group below'),
-                            onTap: () => _pick(group, q, q),
-                          ),
-                          DropdownButton<String>(
-                            key: const ValueKey('ai-chooser-group'),
-                            isExpanded: true,
-                            // The theme's canvas is transparent (glass): a
-                            // menu without its own colour shows the dialog
-                            // through it.
-                            dropdownColor: context.glass.fillDialog,
-                            value: group,
-                            items: [
-                              for (final g in groups)
-                                DropdownMenuItem(
-                                  value: g.id,
-                                  child: Text(
-                                    _path(g),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                            ],
-                            onChanged: (v) => setState(() => _groupId = v),
+                            subtitle: const Text('a new category: choose where it goes'),
+                            onTap: () => _create(q, group),
                           ),
                         ],
                       ],

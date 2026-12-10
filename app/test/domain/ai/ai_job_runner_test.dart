@@ -819,6 +819,66 @@ void main() {
       );
     });
 
+    test('a new category at the place the user picked: the top level, or inside a new '
+        'parent made at Confirm under an existing group; Undo removes them all', () async {
+      await env.init();
+      await bazaarAction();
+      final jobId = await env.sendReceipt(receiptOf(e1Lines(), total: 391.50));
+      await env.drain();
+      final d = await env.draft(jobId);
+      await env.chat.confirmDraft(
+        d.messageId,
+        edits: [
+          const LineEdit(index: 0, newName: 'Нова верхня', newPlace: NewCategoryPlace()),
+          LineEdit(
+            index: 1,
+            newName: 'Кетчуп',
+            newPlace: NewCategoryPlace(anchorId: env.groupFood, newParents: const ['Соуси']),
+          ),
+        ],
+      );
+      await env.drain();
+      expect((await env.job(jobId)).state, AiJobState.done);
+      final cats = await env.db.select(env.db.budgetCategoriesTable).get();
+      final top = cats.singleWhere((c) => c.name.contains('Нова верхня'));
+      expect(top.parentId, isNull, reason: 'no parent');
+      final sauces = cats.singleWhere((c) => c.name == 'Соуси');
+      expect(sauces.parentId, env.groupFood, reason: 'the new parent went where it was put');
+      final ketchup = cats.singleWhere((c) => c.name.contains('Кетчуп'));
+      expect(ketchup.parentId, sauces.id);
+      final txs = await env.transactions();
+      expect(txs.where((t) => t.categoryId == top.id), hasLength(1));
+      expect(txs.where((t) => t.categoryId == ketchup.id), hasLength(1));
+
+      final batchId = (await env.db.select(env.db.aiBatchesTable).getSingle()).id;
+      final undo = await AiBatchService(env.db).undoBatch(batchId);
+      expect(undo.skipped, isEmpty);
+      final left = await env.db.select(env.db.budgetCategoriesTable).get();
+      for (final name in ['Нова верхня', 'Соуси', 'Кетчуп']) {
+        expect(left.where((c) => c.name.contains(name)), isEmpty, reason: name);
+      }
+    });
+
+    test('NewCategoryPlace / place answer ids round-trip; junk is refused', () async {
+      await env.init();
+      const p = NewCategoryPlace(anchorId: 'g', newParents: ['A', 'B']);
+      expect(NewCategoryPlace.fromJson(p.toJson()), p);
+      expect(NewCategoryPlace.fromJson(const NewCategoryPlace().toJson())!.isTopLevel, isTrue);
+      expect(p.withNewParent('C').newParents, ['A', 'B', 'C']);
+      final back = parsePlaceAnswerId(placeAnswerId('Кетчуп «Heinz»', p))!;
+      expect(back.name, 'Кетчуп «Heinz»');
+      expect(back.place, p);
+      expect(parsePlaceAnswerId('create:g'), isNull);
+      expect(parsePlaceAnswerId('place:{oops'), isNull);
+      expect(parsePlaceAnswerId('place:{"name":""}'), isNull);
+      final e = LineEdit.fromJson(const LineEdit(index: 2, newName: 'X', newPlace: p).toJson());
+      expect(e.newPlace, p);
+      final a = AddedLine.listFromJson([
+        const AddedLine(name: 'n', amount: 1, newName: 'X', newPlace: NewCategoryPlace()).toJson(),
+      ]).single;
+      expect(a.newPlace!.isTopLevel, isTrue);
+    });
+
     test('ConfirmDecision JSON: accept_mismatch round-trips and is absent by default', () async {
       await env.init();
       const plain = ConfirmDecision(draftMessageId: 'd', confirm: true);
