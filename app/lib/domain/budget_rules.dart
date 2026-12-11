@@ -583,6 +583,39 @@ Map<String, AccountBalance> computeBalances({
   };
 }
 
+/// A transaction's place in an account's history: by date, then by id
+/// (UUIDv7, so the one created first goes first on the same instant).
+int compareTxOrder(BudgetTx a, BudgetTx b) {
+  final d = a.date.compareTo(b.date);
+  return d != 0 ? d : a.id.compareTo(b.id);
+}
+
+/// The balance of each transaction's USE account (the one the money moves
+/// through, as [computeBalances]) right after it, in that account's currency:
+/// opening balance plus every earlier transaction of the account in
+/// [compareTxOrder] order, this one included. Planned (future) transactions
+/// count too, so a planned row shows the balance it would leave. A
+/// transaction without an account is absent; one that cannot be converted
+/// (missing rate) leaves the balance unchanged and is absent.
+Map<String, double> runningBalances({
+  required List<BudgetAcct> accounts,
+  required List<BudgetTx> transactions,
+}) {
+  final byId = {for (final a in accounts) a.id: a};
+  final sums = {for (final a in accounts) a.id: a.openingBalance};
+  final out = <String, double>{};
+  for (final t in [...transactions]..sort(compareTxOrder)) {
+    final use = byId[t.accountUseId];
+    if (use == null) continue;
+    final amount = transactionInteractAmount(t, byId);
+    if (amount == null) continue;
+    final next = sums[use.id]! + amount;
+    sums[use.id] = next;
+    out[t.id] = roundForRate(next, use.rateToBase);
+  }
+  return out;
+}
+
 /// A transaction's signed amount (income +, expense -) in the currency of the
 /// account the money moves through (the spec's "Total Income (Interactional
 /// Account)"): the counted amount converted from the counting currency via the

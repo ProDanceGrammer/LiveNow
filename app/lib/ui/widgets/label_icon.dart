@@ -38,7 +38,11 @@ enum TxValue {
   interactional('Interactional', Icons.touch_app_outlined),
 
   /// In the main currency: a star.
-  main('Main', Icons.star_rounded);
+  main('Main', Icons.star_rounded),
+
+  /// The account's balance right after the transaction, in that account's
+  /// currency: a wallet.
+  balance('Balance after', Icons.account_balance_wallet_outlined);
 
   final String label;
   final IconData icon;

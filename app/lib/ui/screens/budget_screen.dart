@@ -1293,15 +1293,19 @@ class _TransactionsViewState extends ConsumerState<_TransactionsView>
       ref.watch(devicePrefBoolProvider((kTxCountingPref, true))),
       ref.watch(devicePrefBoolProvider((kTxInteractPref, true))),
       ref.watch(devicePrefBoolProvider((kTxMainPref, true))),
+      balance: ref.watch(devicePrefBoolProvider((kTxBalancePref, true))),
     );
-    // Wide: every value column; the rates too when there is room for them.
+    // Wide: every value column; the rates and the balance too when there is
+    // room for them.
+    final width = MediaQuery.sizeOf(context).width;
     final cols = phone
         ? prefCols
         : _TxCols(
             true,
             true,
             true,
-            rates: MediaQuery.sizeOf(context).width >= _kTxRatesMinWidth,
+            rates: width >= _kTxRatesMinWidth,
+            balance: width >= _kTxBalanceMinWidth,
           );
     final showTotals = ref.watch(devicePrefBoolProvider((kTxTotalsPref, true)));
     final optionsActive =
@@ -1357,11 +1361,30 @@ class _TransactionsViewState extends ConsumerState<_TransactionsView>
       final amounts = {
         for (final t in items) t.row.id: transactionAmounts(t.toRules(), acctRules),
       };
-      void addTo(TxTotals totals, BudgetTxItem t) => totals.add(
-        amounts[t.row.id]!,
-        countCurrency: accounts[t.row.accountCountId]?.currency ?? '',
-        interactCurrency: accounts[t.row.accountUseId]?.currency,
+      // Each transaction's account balance right after it, over ALL
+      // transactions (filters do not change a balance).
+      final balanceAfter = runningBalances(
+        accounts: acctRules.values.toList(),
+        transactions: [for (final t in view.transactions) t.toRules()],
       );
+      void addTo(TxTotals totals, BudgetTxItem t) {
+        totals.add(
+          amounts[t.row.id]!,
+          countCurrency: accounts[t.row.accountCountId]?.currency ?? '',
+          interactCurrency: accounts[t.row.accountUseId]?.currency,
+        );
+        final bal = balanceAfter[t.row.id];
+        final use = t.row.accountUseId;
+        if (bal != null && use != null) {
+          totals.noteBalance(
+            use,
+            order:
+                '${t.date.microsecondsSinceEpoch.toString().padLeft(20, '0')}|${t.row.id}',
+            balance: bal,
+            currency: accounts[use]?.currency ?? '',
+          );
+        }
+      }
       final overall = TxTotals();
       for (final t in items) {
         addTo(overall, t);
@@ -1561,6 +1584,7 @@ class _TransactionsViewState extends ConsumerState<_TransactionsView>
                         item: t,
                         category: cats[t.row.categoryId],
                         amounts: amounts[t.row.id]!,
+                        balanceAfter: balanceAfter[t.row.id],
                         currency: accounts[t.row.accountCountId]?.currency,
                         useCurrency: accounts[t.row.accountUseId]?.currency,
                         useAccountIcon: accounts[t.row.accountUseId]?.icon,
@@ -1797,11 +1821,20 @@ List<Widget> _stickySlivers(List<Object> items, Widget Function(Object) build) {
 
 /// Which of the three values (counting, interactional, main) are shown.
 class _TxCols {
-  const _TxCols(this.counting, this.interact, this.main, {this.rates = false});
+  const _TxCols(
+    this.counting,
+    this.interact,
+    this.main, {
+    this.rates = false,
+    this.balance = false,
+  });
 
   final bool counting;
   final bool interact;
   final bool main;
+
+  /// The account's balance after each transaction (right of Main).
+  final bool balance;
 
   /// The two rate columns (count, use) left of Categories: wide windows only.
   final bool rates;
@@ -1815,10 +1848,11 @@ class _TxCols {
       other.counting == counting &&
       other.interact == interact &&
       other.main == main &&
-      other.rates == rates;
+      other.rates == rates &&
+      other.balance == balance;
 
   @override
-  int get hashCode => Object.hash(counting, interact, main, rates);
+  int get hashCode => Object.hash(counting, interact, main, rates, balance);
 }
 
 /// Plan and fact of the period for the categories of the filtered list.
@@ -1839,6 +1873,10 @@ const double _kTxCatW = 180;
 /// they are shown (the name column keeps ~300 px).
 const double _kTxRateW = 76;
 const double _kTxRatesMinWidth = 1250;
+
+/// A wide window shows the Balance column from this width (four value
+/// columns do not fit next to the names below it).
+const double _kTxBalanceMinWidth = 1100;
 
 /// A group header row of the Transactions list.
 class _GroupEntry {
@@ -2141,6 +2179,12 @@ class _SumCells extends StatelessWidget {
             ['${budgetMoney(totals.base, sign: true)} $base'],
             note: totals.noBase > 0 ? '(${totals.noBase} without a rate)' : null,
           ),
+        if (cols.balance)
+          cell('balance', [
+            for (final b in totals.balances)
+              '${budgetMoney(b.balance)} ${b.currency}'.trim(),
+            if (totals.balances.isEmpty) '—',
+          ]),
       ],
     );
   }
@@ -2224,6 +2268,16 @@ class _TotalsBlock extends StatelessWidget {
             const TxValueIcon(TxValue.main, size: 16),
             '${budgetMoney(totals.base, sign: true)} $base'
             '${totals.noBase > 0 ? ' (${totals.noBase} without a rate)' : ''}',
+            full: true,
+          );
+        }
+        if (cols.balance && totals.balances.isNotEmpty) {
+          add(
+            const TxValueIcon(TxValue.balance, size: 16),
+            [
+              for (final b in totals.balances)
+                '${budgetMoney(b.balance)} ${b.currency}'.trim(),
+            ].join(', '),
             full: true,
           );
         }
@@ -2423,6 +2477,7 @@ class _TxColumnsHeader extends StatelessWidget {
           if (cols.counting) cell(TxValue.counting),
           if (cols.interact) cell(TxValue.interactional),
           if (cols.main) cell(TxValue.main),
+          if (cols.balance) cell(TxValue.balance),
         ],
       ),
     );
@@ -2434,6 +2489,7 @@ class _TransactionTile extends ConsumerWidget {
     required this.item,
     required this.category,
     required this.amounts,
+    this.balanceAfter,
     required this.currency,
     this.useCurrency,
     this.useAccountIcon,
@@ -2453,6 +2509,10 @@ class _TransactionTile extends ConsumerWidget {
   final BudgetTxItem item;
   final BudgetCategory? category;
   final TxAmounts amounts;
+
+  /// The use account's balance right after this transaction (its currency
+  /// is [useCurrency]); null = no account or no rate.
+  final double? balanceAfter;
   final String? currency;
   final String? useCurrency;
 
@@ -2517,6 +2577,9 @@ class _TransactionTile extends ConsumerWidget {
         ? '—'
         : money(amounts.interact, useCurrency!);
     final mainText = money(amounts.base, base);
+    final balanceText = balanceAfter == null || useCurrency == null
+        ? '—'
+        : '${budgetMoney(balanceAfter!)} $useCurrency'.trim();
     final valueStyle = TextStyle(
       fontWeight: FontWeight.w600,
       color: fg,
@@ -2584,6 +2647,11 @@ class _TransactionTile extends ConsumerWidget {
                   leading: useLeading,
                 ),
               if (cols.main) phoneLine(TxValue.main, mainText),
+              if (cols.balance)
+                KeyedSubtree(
+                  key: ValueKey('budget-tx-balance-${t.id}'),
+                  child: phoneLine(TxValue.balance, balanceText),
+                ),
             ],
           )
         : Row(
@@ -2593,6 +2661,11 @@ class _TransactionTile extends ConsumerWidget {
                 wideCell(countText, color: countColor, leading: accountLeading),
               if (cols.interact) wideCell(interactText, leading: useLeading),
               if (cols.main) wideCell(mainText),
+              if (cols.balance)
+                KeyedSubtree(
+                  key: ValueKey('budget-tx-balance-${t.id}'),
+                  child: wideCell(balanceText),
+                ),
             ],
           );
 

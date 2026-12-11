@@ -267,6 +267,37 @@ class TxTotals {
   int noBase = 0;
   int count = 0;
 
+  /// Per USE account: the balance after this group's LATEST transaction on
+  /// it (by [noteBalance]'s order key), with the account's currency.
+  final Map<String, ({String order, double balance, String currency})>
+  _balances = {};
+
+  /// Remembers [balance] (the account's balance right after the transaction)
+  /// when it is the latest seen for [accountId]. [order] sorts like the
+  /// account's history (date text + id).
+  void noteBalance(
+    String accountId, {
+    required String order,
+    required double balance,
+    required String currency,
+  }) {
+    final old = _balances[accountId];
+    if (old == null || order.compareTo(old.order) > 0) {
+      _balances[accountId] = (
+        order: order,
+        balance: balance,
+        currency: currency,
+      );
+    }
+  }
+
+  /// The balance after the group per account, as (amount, currency), in the
+  /// order the accounts were first met.
+  List<({double balance, String currency})> get balances => [
+    for (final b in _balances.values)
+      (balance: b.balance, currency: b.currency),
+  ];
+
   void add(
     TxAmounts a, {
     required String countCurrency,

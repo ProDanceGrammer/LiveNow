@@ -28,6 +28,7 @@ const kTxTotalsPref = 'tx_totals_show';
 const kTxCountingPref = 'tx_col_counting';
 const kTxInteractPref = 'tx_col_interact';
 const kTxMainPref = 'tx_col_main';
+const kTxBalancePref = 'tx_col_balance';
 
 /// The collapsible panel under the Transactions search field: waterfall sort,
 /// where the search text looks, and the filters (categories, accounts, action
@@ -412,6 +413,7 @@ class _ValuesRow extends ConsumerWidget {
       kTxCountingPref: ref.watch(devicePrefBoolProvider((kTxCountingPref, true))),
       kTxInteractPref: ref.watch(devicePrefBoolProvider((kTxInteractPref, true))),
       kTxMainPref: ref.watch(devicePrefBoolProvider((kTxMainPref, true))),
+      kTxBalancePref: ref.watch(devicePrefBoolProvider((kTxBalancePref, true))),
     };
     // The three values are ICONS (the chip's own tooltip names them; an inner
     // tap-tooltip would steal the chip's tap).
@@ -438,6 +440,7 @@ class _ValuesRow extends ConsumerWidget {
         chip(kTxCountingPref, 'Counting', cols[kTxCountingPref]!, 'tx-col-counting', TxValue.counting),
         chip(kTxInteractPref, 'Interactional', cols[kTxInteractPref]!, 'tx-col-interact', TxValue.interactional),
         chip(kTxMainPref, 'Main', cols[kTxMainPref]!, 'tx-col-main', TxValue.main),
+        chip(kTxBalancePref, 'Balance after', cols[kTxBalancePref]!, 'tx-col-balance', TxValue.balance),
       ],
     );
   }

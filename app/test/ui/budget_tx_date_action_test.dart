@@ -208,16 +208,26 @@ void main() {
           (w.key as ValueKey<String>).value.endsWith('|$actionA-main'),
     );
     expect(sums, findsOneWidget);
-    // The tile's last text is its Main value.
-    final tileMain = find
-        .descendant(
-          of: find.byKey(ValueKey('budget-tx-$txA')),
-          matching: find.byType(Text),
-        )
-        .last;
+    // The tile's last two texts are its Main value and its Balance after.
+    final tileTexts = find.descendant(
+      of: find.byKey(ValueKey('budget-tx-$txA')),
+      matching: find.byType(Text),
+    );
+    final n = tileTexts.evaluate().length;
     expect(
       tester.getTopRight(sums).dx,
-      moreOrLessEquals(tester.getTopRight(tileMain).dx, epsilon: 0.5),
+      moreOrLessEquals(tester.getTopRight(tileTexts.at(n - 2)).dx, epsilon: 0.5),
+    );
+    // The group's balance cell sits in the tiles' Balance column.
+    final balance = find.byWidgetPredicate(
+      (w) =>
+          w.key is ValueKey<String> &&
+          (w.key as ValueKey<String>).value.startsWith('tx-sum-d:') &&
+          (w.key as ValueKey<String>).value.endsWith('|$actionA-balance'),
+    );
+    expect(
+      tester.getTopRight(balance).dx,
+      moreOrLessEquals(tester.getTopRight(tileTexts.last).dx, epsilon: 0.5),
     );
     await unmount(tester);
     expect(txB, isNotEmpty);

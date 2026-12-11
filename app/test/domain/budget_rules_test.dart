@@ -455,6 +455,39 @@ void main() {
   });
 
   group('balances', () {
+    test('runningBalances: the use account after each transaction, in order', () {
+      final b = runningBalances(
+        accounts: const [
+          BudgetAcct(id: 'eur', currency: 'EUR', rateToBase: 1, openingBalance: 100),
+          BudgetAcct(id: 'uah', currency: 'UAH', rateToBase: 45, openingBalance: 0),
+        ],
+        transactions: [
+          // Listed out of order: the balance follows date, then id.
+          BudgetTx(id: 'b', date: utc(2026, 10, 2), unitPrice: 500, isIncome: true,
+              accountCountId: 'eur', accountUseId: 'eur'),
+          BudgetTx(id: 'a', date: utc(2026, 10, 1), unitPrice: 30,
+              accountCountId: 'eur', accountUseId: 'eur'),
+          // Same instant as 'b': the larger id comes after it.
+          BudgetTx(id: 'c', date: utc(2026, 10, 2), unitPrice: 70,
+              accountCountId: 'eur', accountUseId: 'eur'),
+          // Counted in euro, paid from the hryvnia account: its own currency.
+          BudgetTx(id: 'd', date: utc(2026, 10, 3), unitPrice: 10, rateCount: 1,
+              rateInteract: 45, accountCountId: 'eur', accountUseId: 'uah'),
+          // A planned one counts too.
+          BudgetTx(id: 'e', date: utc(2026, 12, 30), unitPrice: 100,
+              accountCountId: 'eur', accountUseId: 'eur'),
+          // No account: no balance.
+          BudgetTx(id: 'f', date: utc(2026, 10, 4), unitPrice: 5),
+        ],
+      );
+      expect(b['a'], 70);
+      expect(b['b'], 570);
+      expect(b['c'], 500);
+      expect(b['d'], -450);
+      expect(b['e'], 400);
+      expect(b.containsKey('f'), isFalse);
+    });
+
     test('opening + dated-up-to-today transactions; planned ones wait', () {
       final b = computeBalances(
         accounts: const [
