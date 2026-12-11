@@ -2,14 +2,26 @@ import Flutter
 import UIKit
 
 /// Clipboard images and statement files, plus files another app opens in
-/// LiveNow (share sheet / "Open in"). The delegate methods below match
+/// LiveNow (share sheet / "Open in": statements and pictures), plus what the
+/// LiveNow Share Extension left on the shared pasteboard
+/// ([shareBoardName], read when a `livenow-share://` link opens the app and
+/// whenever the app becomes active). The delegate methods below match
 /// FlutterPlugin.h (`application:openURL:options:`) and
 /// FlutterSceneLifeCycle.h (`scene:willConnectToSession:options:`,
 /// `scene:openURLContexts:`).
 @objc(LivenowClipboardPlugin)
 public class LivenowClipboardPlugin: NSObject, FlutterPlugin, FlutterSceneLifeCycleDelegate {
   private static let maxFileBytes = 5 * 1024 * 1024
+  /// One shared picture at most (a camera photo is 2-10 MB).
+  private static let maxImageBytes = 30 * 1024 * 1024
+  private static let maxImages = 20
   private static let statementExtensions: Set<String> = ["csv", "xlsx", "xls"]
+  private static let imageExtensions: Set<String> = ["jpg", "jpeg", "png", "heic", "heif", "webp", "tif", "tiff", "bmp", "gif"]
+
+  /// Must match the Share Extension (ios_extras/share_extension). A named
+  /// pasteboard is shared by the apps of one team, so no App Group is needed.
+  static let shareBoardName = UIPasteboard.Name("io.livenow.share")
+  static let shareScheme = "livenow-share"
   private static let statementTypes: [(uti: String, ext: String)] = [
     ("public.comma-separated-values-text", "csv"),
     ("public.delimited-values-text", "csv"),
@@ -19,6 +31,7 @@ public class LivenowClipboardPlugin: NSObject, FlutterPlugin, FlutterSceneLifeCy
 
   private var channel: FlutterMethodChannel?
   private var incoming: (name: String, bytes: Data)?
+  private var incomingImages: [Data] = []
 
   public static func register(with registrar: FlutterPluginRegistrar) {
     let channel = FlutterMethodChannel(name: "livenow_clipboard", binaryMessenger: registrar.messenger())
@@ -27,6 +40,18 @@ public class LivenowClipboardPlugin: NSObject, FlutterPlugin, FlutterSceneLifeCy
     registrar.addMethodCallDelegate(instance, channel: channel)
     registrar.addApplicationDelegate(instance)
     registrar.addSceneDelegate(instance)
+    // The Share Extension may have left items while iOS refused to open the
+    // app from it: pick them up whenever LiveNow comes to the front.
+    NotificationCenter.default.addObserver(
+      instance,
+      selector: #selector(didBecomeActive),
+      name: UIApplication.didBecomeActiveNotification,
+      object: nil
+    )
+  }
+
+  @objc private func didBecomeActive() {
+    if takeShareBoard() { channel?.invokeMethod("incomingFile", arguments: nil) }
   }
 
   public func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
@@ -46,6 +71,10 @@ public class LivenowClipboardPlugin: NSObject, FlutterPlugin, FlutterSceneLifeCy
       } else {
         result(nil)
       }
+    case "takeIncomingImages":
+      let images = incomingImages
+      incomingImages = []
+      result(images.map { FlutterStandardTypedData(bytes: $0) })
     default:
       result(FlutterMethodNotImplemented)
     }
@@ -76,16 +105,82 @@ public class LivenowClipboardPlugin: NSObject, FlutterPlugin, FlutterSceneLifeCy
     return take(URLContexts.map { $0.url })
   }
 
-  /// Keeps the first statement file among [urls] and tells Dart. True only
-  /// when one was handled.
+  /// Keeps the first statement file and every picture among [urls] (or, for
+  /// a `livenow-share://` link, what the Share Extension left) and tells
+  /// Dart. True only when something was handled.
   private func take(_ urls: [URL]) -> Bool {
-    for url in urls where url.isFileURL {
-      guard let file = readStatement(url) else { continue }
-      incoming = file
-      channel?.invokeMethod("incomingFile", arguments: nil)
-      return true
+    var handled = false
+    for url in urls {
+      if url.scheme == LivenowClipboardPlugin.shareScheme {
+        handled = takeShareBoard() || handled
+        continue
+      }
+      guard url.isFileURL else { continue }
+      if incoming == nil, let file = readStatement(url) {
+        incoming = file
+        handled = true
+      } else if let image = readImage(url) {
+        addImage(image)
+        handled = true
+      }
     }
-    return false
+    if handled { channel?.invokeMethod("incomingFile", arguments: nil) }
+    return handled
+  }
+
+  private func addImage(_ data: Data) {
+    if incomingImages.count < LivenowClipboardPlugin.maxImages { incomingImages.append(data) }
+  }
+
+  /// A picture file read with security-scoped access: JPEG/PNG as they are,
+  /// any other image type (HEIC from the camera) re-encoded as JPEG.
+  private func readImage(_ url: URL) -> Data? {
+    guard LivenowClipboardPlugin.imageExtensions.contains(url.pathExtension.lowercased()) else {
+      return nil
+    }
+    let scoped = url.startAccessingSecurityScopedResource()
+    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+    guard let data = try? Data(contentsOf: url), data.count <= LivenowClipboardPlugin.maxImageBytes else {
+      return nil
+    }
+    return LivenowClipboardPlugin.jpegOrPng(data)
+  }
+
+  /// JPEG and PNG bytes unchanged; anything UIImage can read as JPEG.
+  static func jpegOrPng(_ data: Data) -> Data? {
+    let head = [UInt8](data.prefix(4))
+    if head.count >= 3, head[0] == 0xFF, head[1] == 0xD8, head[2] == 0xFF { return data }
+    if head.count == 4, head == [0x89, 0x50, 0x4E, 0x47] { return data }
+    return UIImage(data: data)?.jpegData(compressionQuality: 0.92)
+  }
+
+  /// Reads and clears what the Share Extension put on the shared pasteboard:
+  /// items with `io.livenow.share.kind` ("image" / "file"),
+  /// `io.livenow.share.name` and `io.livenow.share.data`. True when anything
+  /// was taken.
+  private func takeShareBoard() -> Bool {
+    guard let board = UIPasteboard(name: LivenowClipboardPlugin.shareBoardName, create: false),
+          board.numberOfItems > 0 else { return false }
+    var handled = false
+    for item in board.items {
+      guard let data = item["io.livenow.share.data"] as? Data else { continue }
+      let kind = (item["io.livenow.share.kind"] as? Data).flatMap { String(data: $0, encoding: .utf8) } ?? "image"
+      let name = (item["io.livenow.share.name"] as? Data).flatMap { String(data: $0, encoding: .utf8) } ?? "shared"
+      if kind == "file" {
+        let ext = (name as NSString).pathExtension.lowercased()
+        if incoming == nil, LivenowClipboardPlugin.statementExtensions.contains(ext),
+           data.count <= LivenowClipboardPlugin.maxFileBytes {
+          incoming = (name, data)
+          handled = true
+        }
+      } else if data.count <= LivenowClipboardPlugin.maxImageBytes,
+                let image = LivenowClipboardPlugin.jpegOrPng(data) {
+        addImage(image)
+        handled = true
+      }
+    }
+    board.items = []
+    return handled
   }
 
   /// A csv/xlsx/xls file read with security-scoped access, at most 5 MB.

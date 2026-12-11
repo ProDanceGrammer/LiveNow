@@ -15,13 +15,27 @@ Future<void> showIncomingFilePicker(
   BuildContext context,
   WidgetRef ref,
   StatementPick file,
+) => showIncomingSharePicker(context, ref, (file: file, images: const []));
+
+/// A statement and/or pictures arrived from another app: asks which chat gets
+/// them, then opens that chat with them waiting in the composer (pictures as
+/// attached photos). Nothing is sent without the user pressing Send there.
+Future<void> showIncomingSharePicker(
+  BuildContext context,
+  WidgetRef ref,
+  IncomingShare share,
 ) async {
   final navigator = Navigator.of(context);
   final overlay = rootOverlayOf(context);
   final service = ref.read(aiChatServiceProvider);
+  final n = share.images.length;
+  final what = [
+    ?share.file?.name,
+    if (n > 0) n == 1 ? '1 picture' : '$n pictures',
+  ].join(' + ');
   final choice = await showStackedDialog<String>(
     context: context,
-    builder: (_) => _IncomingFileDialog(fileName: file.name),
+    builder: (_) => _IncomingFileDialog(fileName: what),
   );
   if (choice == null) return;
   try {
@@ -29,7 +43,11 @@ Future<void> showIncomingFilePicker(
     await navigator.push(
       MaterialPageRoute<void>(
         builder: (_) => GlassPage(
-          child: AiChatScreen(threadId: id, initialFile: file),
+          child: AiChatScreen(
+            threadId: id,
+            initialFile: share.file,
+            initialPhotos: share.images,
+          ),
         ),
       ),
     );

@@ -32,6 +32,7 @@ class AiChatScreen extends ConsumerStatefulWidget {
     super.key,
     required this.threadId,
     this.initialFile,
+    this.initialPhotos = const [],
     this.focusMessage,
     this.initialQuery = '',
     this.initialRange = const ChatDateRange(),
@@ -48,6 +49,10 @@ class AiChatScreen extends ConsumerStatefulWidget {
   /// A statement file that opened this chat (shared from another app): it
   /// waits in the composer like a picked one.
   final StatementPick? initialFile;
+
+  /// Pictures shared from another app: attached to the composer on open
+  /// (resized like picked photos), never sent without Send.
+  final List<Uint8List> initialPhotos;
 
   @override
   ConsumerState<AiChatScreen> createState() => _AiChatScreenState();
@@ -214,6 +219,11 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen>
       });
     }
     _file = widget.initialFile;
+    if (widget.initialPhotos.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _addPhotos(() async => widget.initialPhotos);
+      });
+    }
     _scroll.addListener(() {
       if (_scroll.hasClients &&
           _scroll.position.pixels >= _scroll.position.maxScrollExtent - 80) {

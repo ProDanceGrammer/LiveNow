@@ -26,7 +26,7 @@ import '../search_targets.dart';
 import '../sync_providers.dart';
 import '../text_tool_access.dart';
 import '../widgets/instant_rail.dart';
-import '../ai_ui_providers.dart' show StatementPick, incomingStatementProvider;
+import '../ai_ui_providers.dart' show IncomingShare, incomingShareProvider;
 import '../widgets/ai_incoming_file.dart';
 import '../widgets/assistant_button.dart';
 import '../widgets/sync_status_button.dart';
@@ -112,17 +112,17 @@ class _HomeShellState extends ConsumerState<HomeShell>
     }
   }
 
-  /// A bank statement opened in LiveNow from another app (iOS): ask which
-  /// chat gets it. Other platforms never emit.
+  /// A bank statement or pictures shared with LiveNow from another app
+  /// (iOS): ask which chat gets them. Other platforms never emit.
   void _listenIncomingFile() {
-    ref.listenManual<AsyncValue<StatementPick>>(incomingStatementProvider, (
+    ref.listenManual<AsyncValue<IncomingShare>>(incomingShareProvider, (
       _,
       next,
     ) {
-      final file = next.asData?.value;
-      if (file == null) return;
+      final share = next.asData?.value;
+      if (share == null) return;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) showIncomingFilePicker(context, ref, file);
+        if (mounted) showIncomingSharePicker(context, ref, share);
       });
     });
   }

@@ -76,6 +76,20 @@ jobs:
           $B -c "Add :CFBundleDocumentTypes:0:LSItemContentTypes:0 string public.comma-separated-values-text" $PLIST
           $B -c "Add :CFBundleDocumentTypes:0:LSItemContentTypes:1 string org.openxmlformats.spreadsheetml.sheet" $PLIST
           $B -c "Add :CFBundleDocumentTypes:0:LSItemContentTypes:2 string com.microsoft.excel.xls" $PLIST
+          # Pictures (receipts, bank screenshots) shared as files the same way:
+          # the chat picker opens the chosen chat with them attached.
+          $B -c "Add :CFBundleDocumentTypes:1 dict" $PLIST
+          $B -c "Add :CFBundleDocumentTypes:1:CFBundleTypeName string 'Picture'" $PLIST
+          $B -c "Add :CFBundleDocumentTypes:1:CFBundleTypeRole string Viewer" $PLIST
+          $B -c "Add :CFBundleDocumentTypes:1:LSHandlerRank string Alternate" $PLIST
+          $B -c "Add :CFBundleDocumentTypes:1:LSItemContentTypes array" $PLIST
+          $B -c "Add :CFBundleDocumentTypes:1:LSItemContentTypes:0 string public.image" $PLIST
+          # The Share Extension (livenow-share.ipa) opens the app with this link.
+          $B -c "Add :CFBundleURLTypes array" $PLIST
+          $B -c "Add :CFBundleURLTypes:0 dict" $PLIST
+          $B -c "Add :CFBundleURLTypes:0:CFBundleURLName string io.livenow.share" $PLIST
+          $B -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes array" $PLIST
+          $B -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string livenow-share" $PLIST
 
       # flutter_local_notifications does NOT set itself as the notification
       # centre's delegate on iOS: without this line a tap on a reminder never
@@ -115,4 +129,33 @@ jobs:
         with:
           name: livenow-ios-unsigned
           path: app/livenow.ipa
+          retention-days: 7
+
+      # A SECOND .ipa with the Share Extension (LiveNow in the Photos /
+      # screenshot share sheets). Built after the plain one and allowed to
+      # fail, so livenow.ipa above is never affected. Signing it needs a
+      # profile for the extension's own bundle id as well.
+      - name: Add the Share Extension
+        id: share_ext
+        continue-on-error: true
+        run: |
+          ruby -e "require 'xcodeproj'" 2>/dev/null || sudo gem install xcodeproj --no-document
+          ruby ios_extras/add_share_extension.rb
+
+      - name: Build with the Share Extension (no code signing)
+        id: share_build
+        if: steps.share_ext.outcome == 'success'
+        continue-on-error: true
+        run: |
+          flutter build ios --release --no-codesign
+          test -d build/ios/iphoneos/Runner.app/PlugIns/ShareExtension.appex
+          rm -rf Payload && mkdir Payload
+          cp -R build/ios/iphoneos/Runner.app Payload/
+          zip -qry livenow-share.ipa Payload
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.share_build.outcome == 'success'
+        with:
+          name: livenow-ios-share-unsigned
+          path: app/livenow-share.ipa
           retention-days: 7

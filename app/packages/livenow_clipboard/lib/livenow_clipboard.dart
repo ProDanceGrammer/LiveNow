@@ -58,8 +58,18 @@ class LivenowClipboard {
     return null;
   }
 
-  /// Fires when a file arrives while the app runs; call [takeIncomingFile]
-  /// to fetch it.
+  /// The pictures another app shared with LiveNow ("Open in" or the Share
+  /// Extension), JPEG/PNG, in order. Returns them ONCE.
+  static Future<List<Uint8List>> takeIncomingImages() async {
+    final list = await _channel.invokeMethod<List<Object?>>('takeIncomingImages');
+    return [
+      for (final e in list ?? const <Object?>[])
+        if (e is Uint8List) e,
+    ];
+  }
+
+  /// Fires when a file or pictures arrive while the app runs; call
+  /// [takeIncomingFile] and [takeIncomingImages] to fetch them.
   static Stream<void> get onIncomingFile {
     if (!_handlerSet) {
       _handlerSet = true;

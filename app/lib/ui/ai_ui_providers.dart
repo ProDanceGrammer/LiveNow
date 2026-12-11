@@ -256,16 +256,23 @@ Future<StatementPick?> _clipboardReadStatement() async {
   return null;
 }
 
-/// Files another app opens in LiveNow (iOS share sheet / "Open in"): one event
-/// per file. On start the file that launched the app is fetched once. Other
-/// platforms never emit. Tests override this provider with their own stream.
-final incomingStatementProvider = StreamProvider<StatementPick>((ref) {
-  if (!Platform.isIOS) return const Stream<StatementPick>.empty();
-  final out = StreamController<StatementPick>();
+/// What another app handed to LiveNow: a statement file and/or pictures.
+typedef IncomingShare = ({StatementPick? file, List<Uint8List> images});
+
+/// Files and pictures another app opens in LiveNow (iOS share sheet, "Open
+/// in", the Share Extension): one event per arrival. On start what launched
+/// the app is fetched once. Other platforms never emit. Tests override this
+/// provider with their own stream.
+final incomingShareProvider = StreamProvider<IncomingShare>((ref) {
+  if (!Platform.isIOS) return const Stream<IncomingShare>.empty();
+  final out = StreamController<IncomingShare>();
   Future<void> take() async {
     try {
       final f = await LivenowClipboard.takeIncomingFile();
-      if (f != null && !out.isClosed) out.add(f);
+      final images = await LivenowClipboard.takeIncomingImages();
+      if ((f != null || images.isNotEmpty) && !out.isClosed) {
+        out.add((file: f, images: images));
+      }
     } catch (_) {}
   }
 

@@ -269,4 +269,43 @@ void main() {
     );
     await finish(tester);
   });
+
+  testWidgets('incoming pictures: choose a chat, they wait as attached photos', (
+    tester,
+  ) async {
+    await mount(
+      tester,
+      home: Consumer(
+        builder: (context, ref, _) => Scaffold(
+          body: Center(
+            child: TextButton(
+              key: const ValueKey('open-picker'),
+              onPressed: () => showIncomingSharePicker(context, ref, (
+                file: null,
+                images: [png, png],
+              )),
+              child: const Text('go'),
+            ),
+          ),
+        ),
+      ),
+      threads: 1,
+    );
+    await tester.tap(k('open-picker'));
+    await settle(tester);
+    expect(find.text('2 pictures'), findsOneWidget);
+    await tester.tap(k('ai-incoming-thread-0'));
+    await settle(tester);
+    await tester.pump(const Duration(seconds: 1));
+    await settle(tester);
+    expect(k('ai-chat-pending-0'), findsOneWidget);
+    expect(k('ai-chat-pending-1'), findsOneWidget);
+    expect(k('ai-chat-pending-file-0'), findsNothing);
+    // Nothing is sent without Send.
+    expect(
+      (await tester.runAsync(() => db.select(db.aiJobsTable).get()))!,
+      isEmpty,
+    );
+    await finish(tester);
+  });
 }
