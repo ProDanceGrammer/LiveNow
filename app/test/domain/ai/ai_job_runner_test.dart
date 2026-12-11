@@ -1160,6 +1160,87 @@ void main() {
     });
   });
 
+  group('C2. bazaar note with dates', () {
+    test('one draft per date, each tied to the nearest Базар action and its time', () async {
+      await env.init(autoMode: true);
+      final seed = env.budget;
+      Future<String> leaf(String n, double p, {bool piece = false}) => seed.saveCategory(
+        CategoryInputLike.leaf(n, p, env.groupFood, env.tryAcc, env.tryAcc, piece: piece),
+      );
+      for (final n in ['Огірки', 'Помідори', 'Сир', 'Банани', 'Перець']) {
+        await leaf(n, 50);
+      }
+      await leaf('Зелень', 20, piece: true);
+      // 22.10: the Базар action that day (10:00-11:00 local = 07:00Z), and an
+      // unrelated action at noon that must not take the purchase.
+      final oct = await env.actions.createAction(
+        name: '🍓 Базар',
+        startAt: DateTime.utc(2026, 10, 22, 7),
+        endAt: DateTime.utc(2026, 10, 22, 8),
+      );
+      await env.actions.createAction(
+        name: 'Work',
+        startAt: DateTime.utc(2026, 10, 22, 8, 30),
+        endAt: DateTime.utc(2026, 10, 22, 10),
+      );
+      // 26.11: no Базар that day; the one on 25.11 is the nearest (±3 days).
+      final nov = await env.actions.createAction(
+        name: '🍓 Базар',
+        startAt: DateTime.utc(2026, 11, 25, 6),
+        endAt: DateTime.utc(2026, 11, 25, 7),
+      );
+      final sent = await env.chat.sendText(
+        env.thread,
+        'базар\n22.10.2026\n- [x] Огірки 15/20=0,75\n- [x] Огірки 10/10=1\n'
+        '- [x] Помідори 50/50=1\n- [x] Сир 155\n- [x] Банани 200\n- [x] Сир 170\n'
+        '- [x] Зелень 207\n\n26.11.2026\n- [x] Огірки 40/30=1,333\n'
+        '- [x] Помідори 30/30=1\n- [x] Перець 50/50=1\n- [x] Банани 50/65=0,769',
+      );
+      final parentId = sent.jobId!;
+      await env.drain();
+
+      expect((await env.job(parentId)).state, AiJobState.done);
+      final kids = [deriveId(parentId, 'job', 0), deriveId(parentId, 'job', 1)];
+      for (final k in kids) {
+        final j = await env.job(k);
+        expect(j.kind, AiJobKind.bazaar);
+        expect(j.state, AiJobState.done);
+      }
+      final first = await env.draft(kids[0]);
+      final second = await env.draft(kids[1]);
+      expect(first.lines, hasLength(7));
+      expect(second.lines, hasLength(4));
+      expect(first.json['action']['id'], oct);
+      expect(second.json['action']['id'], nov);
+      // The draft takes the action's time, not the message's.
+      expect(DateTime.parse(first.json['at'] as String).toUtc(), DateTime.utc(2026, 10, 22, 7));
+      expect(DateTime.parse(second.json['at'] as String).toUtc(), DateTime.utc(2026, 11, 25, 6));
+
+      final txs = await env.transactions();
+      expect(txs, hasLength(11));
+      expect(txs.where((t) => t.actionId == oct), hasLength(7));
+      expect(txs.where((t) => t.actionId == nov), hasLength(4));
+    });
+
+    test('no Базар within 3 days: a new action on that date', () async {
+      await env.init(autoMode: true);
+      await env.budget.saveCategory(
+        CategoryInputLike.leaf('Морква', 20, env.groupFood, env.tryAcc, env.tryAcc),
+      );
+      await env.actions.createAction(
+        name: '🍓 Базар',
+        startAt: DateTime.utc(2026, 10, 10, 7),
+        endAt: DateTime.utc(2026, 10, 10, 8),
+      );
+      final sent = await env.chat.sendText(env.thread, 'базар\n22.10.2026\n- [x] Морква 20');
+      await env.drain();
+      final d = await env.draft(sent.jobId!);
+      expect(d.json['action']['new'], isTrue);
+      // Local noon of 22.10 (Europe/Istanbul, UTC+3).
+      expect(DateTime.parse(d.json['at'] as String).toUtc(), DateTime.utc(2026, 10, 22, 9));
+    });
+  });
+
   group('D. text', () {
     test('a transfer text writes the two linked transactions, undoable', () async {
       await env.init();

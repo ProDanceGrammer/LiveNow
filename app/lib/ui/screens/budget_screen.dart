@@ -19,7 +19,7 @@ import '../saved_view_hooks.dart';
 import '../saved_views_bar.dart'
     show SavedViewsBar, SavedViewsDefaultLoader;
 import '../providers.dart'
-    show actionUrgencyProvider, actionsWithDirectionsProvider;
+    show actionUrgencyProvider, actionsWithDirectionsProvider, databaseProvider;
 import '../theme/glass_theme.dart';
 import '../urgency_colors.dart';
 import '../widgets/action_tile.dart' show formatUrgency;
@@ -284,6 +284,10 @@ class _OverviewViewState extends ConsumerState<_OverviewView> {
   @override
   Widget build(BuildContext context) {
     final asOf = ref.watch(budgetAsOfProvider);
+    final hiddenIds =
+        ref.watch(budgetOverviewHiddenProvider).value ?? const <String>{};
+    void toggleHidden(String id) =>
+        toggleOverviewHidden(ref.read(databaseProvider), id);
     return _loading(ref.watch(budgetViewProvider), (view) {
       final s = view.settings;
       final snap = view.snapshot;
@@ -295,9 +299,10 @@ class _OverviewViewState extends ConsumerState<_OverviewView> {
           if (c.parentId != null && byId.containsKey(c.parentId)) c.parentId!,
       };
 
-      final over = <_BoardEntry>[],
-          under = <_BoardEntry>[],
-          within = <_BoardEntry>[];
+      final shortfall = <_BoardEntry>[],
+          surplus = <_BoardEntry>[],
+          within = <_BoardEntry>[],
+          hidden = <_BoardEntry>[];
       // Categories that ended before the as-of day stay out of the boards (the
       // totals above still count them); "Leaves only" folds same-name price
       // variants into their parent.
@@ -316,47 +321,67 @@ class _OverviewViewState extends ConsumerState<_OverviewView> {
           continue;
         }
         final entry = _BoardEntry(c, f);
+        if (hiddenIds.contains(c.id)) {
+          hidden.add(entry);
+          continue;
+        }
         switch (classifyPlanFact(f.factBase, f.planBase, s.tolerance)) {
-          case BoardColumn.over:
-            over.add(entry);
-          case BoardColumn.under:
-            under.add(entry);
+          case BoardColumn.shortfall:
+            shortfall.add(entry);
+          case BoardColumn.surplus:
+            surplus.add(entry);
           case BoardColumn.within:
             within.add(entry);
         }
       }
       int byName(_BoardEntry a, _BoardEntry b) =>
           compareIgnoringEmoji(a.category.name, b.category.name);
-      over.sort(byName);
-      under.sort(byName);
+      shortfall.sort(byName);
+      surplus.sort(byName);
       within.sort(byName);
+      hidden.sort(byName);
 
       final boards = [
         _BoardColumn(
-          columnKey: 'over',
-          semanticTitle: 'Actual above plan',
-          title: const [Param.plan, ' below ', Param.actual],
-          entries: over,
+          columnKey: 'shortfall',
+          semanticTitle: 'Shortfall',
+          title: const ['Shortfall'],
+          entries: shortfall,
+          onToggleHidden: toggleHidden,
         ),
         _BoardColumn(
-          columnKey: 'under',
-          semanticTitle: 'Plan above actual',
-          title: const [Param.plan, ' above ', Param.actual],
-          entries: under,
+          columnKey: 'surplus',
+          semanticTitle: 'Surplus',
+          title: const ['Surplus'],
+          entries: surplus,
+          onToggleHidden: toggleHidden,
         ),
         _BoardColumn(
           columnKey: 'within',
           semanticTitle: 'Close to plan (±${budgetNumber(s.tolerance)})',
           title: ['Close to ', Param.plan, ' (±${budgetNumber(s.tolerance)})'],
           entries: within,
+          onToggleHidden: toggleHidden,
         ),
       ];
+      // The categories hidden with the eye icon: one group under the boards,
+      // where the same eye icon brings each one back.
+      final hiddenBoard = hidden.isEmpty
+          ? null
+          : _BoardColumn(
+              columnKey: 'hidden',
+              semanticTitle: 'Hidden',
+              title: const ['Hidden'],
+              entries: hidden,
+              onToggleHidden: toggleHidden,
+              hiddenGroup: true,
+            );
       if (usePhoneLayout(context)) {
         return _phoneOverview(
           context,
           view: view,
           asOf: asOf,
-          boards: boards,
+          boards: [...boards, ?hiddenBoard],
         );
       }
       return ListView(
@@ -474,6 +499,11 @@ class _OverviewViewState extends ConsumerState<_OverviewView> {
                     children: [for (final b in boards) Expanded(child: b)],
                   ),
           ),
+          if (hiddenBoard != null)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              child: hiddenBoard,
+            ),
         ],
       );
     });
@@ -783,9 +813,17 @@ class _BoardColumn extends ConsumerWidget {
     required this.title,
     required this.semanticTitle,
     required this.entries,
+    required this.onToggleHidden,
+    this.hiddenGroup = false,
   });
 
   final String columnKey;
+
+  /// Hides a category from the boards, or (in the [hiddenGroup]) shows it.
+  final void Function(String categoryId) onToggleHidden;
+
+  /// The "Hidden" group under the boards: its eye icons bring a category back.
+  final bool hiddenGroup;
 
   /// The title as text pieces and [Param] icons, e.g. `[plan, ' above ',
   /// actual]`: the words Plan/Fact are icons everywhere.
@@ -806,11 +844,11 @@ class _BoardColumn extends ConsumerWidget {
         shadow: false,
         blurWindow: false,
         child: DecoratedBox(
-          // Green = plan above actual (room left), red = actual above plan.
+          // Green = Surplus (better than plan), red = Shortfall (worse).
           decoration: BoxDecoration(
             color: switch (columnKey) {
-              'under' => _boardGreen(context),
-              'over' => _boardRed(context),
+              'surplus' => _boardGreen(context),
+              'shortfall' => _boardRed(context),
               _ => null,
             },
             borderRadius: BorderRadius.circular(16),
@@ -858,7 +896,12 @@ class _BoardColumn extends ConsumerWidget {
                     padding: EdgeInsets.all(8),
                     child: Text('—', textAlign: TextAlign.center),
                   ),
-                for (final e in entries) _BoardEntryBlock(entry: e),
+                for (final e in entries)
+                  _BoardEntryBlock(
+                    entry: e,
+                    hidden: hiddenGroup,
+                    onToggleHidden: () => onToggleHidden(e.category.id),
+                  ),
               ],
             ),
           ),
@@ -872,13 +915,13 @@ class _BoardColumn extends ConsumerWidget {
   Widget _phoneSection(BuildContext context) {
     final g = context.glass;
     final edge = switch (columnKey) {
-      'under' => const Color(0xFF2E9E5B),
-      'over' => const Color(0xFFD9534F),
+      'surplus' => const Color(0xFF2E9E5B),
+      'shortfall' => const Color(0xFFD9534F),
       _ => g.textSecondary.withValues(alpha: 0.5),
     };
     final fill = switch (columnKey) {
-      'under' => _boardGreen(context),
-      'over' => _boardRed(context),
+      'surplus' => _boardGreen(context),
+      'shortfall' => _boardRed(context),
       _ => null,
     };
     return Column(
@@ -935,7 +978,13 @@ class _BoardColumn extends ConsumerWidget {
             child: Text('—', style: TextStyle(color: g.textSecondary)),
           ),
         for (final e in entries)
-          _PhoneBoardRow(entry: e, edge: edge, fill: fill),
+          _PhoneBoardRow(
+            entry: e,
+            edge: edge,
+            fill: fill,
+            hidden: hiddenGroup,
+            onToggleHidden: () => onToggleHidden(e.category.id),
+          ),
       ],
     );
   }
@@ -948,11 +997,15 @@ class _PhoneBoardRow extends StatelessWidget {
     required this.entry,
     required this.edge,
     required this.fill,
+    required this.hidden,
+    required this.onToggleHidden,
   });
 
   final _BoardEntry entry;
   final Color edge;
   final Color? fill;
+  final bool hidden;
+  final VoidCallback onToggleHidden;
 
   @override
   Widget build(BuildContext context) {
@@ -995,36 +1048,31 @@ class _PhoneBoardRow extends StatelessWidget {
                     BudgetCategoryDialog.show(context, existing: e.category),
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(14, 9, 12, 9),
-                  child: SizedBox(
-                    width: double.infinity,
-                    child: Wrap(
-                      alignment: WrapAlignment.spaceBetween,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      spacing: 10,
-                      runSpacing: 2,
-                      children: [
-                        Text(
-                          e.category.name,
-                          style: Theme.of(context).textTheme.titleSmall
-                              ?.copyWith(fontWeight: FontWeight.w600),
-                        ),
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: Wrap(
+                          alignment: WrapAlignment.spaceBetween,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: 10,
+                          runSpacing: 2,
                           children: [
-                            ParamValue.plan(
-                              budgetMoney(e.figures.planBase),
-                              style: small,
-                              iconAfter: true,
+                            Text(
+                              e.category.name,
+                              style: Theme.of(context).textTheme.titleSmall
+                                  ?.copyWith(fontWeight: FontWeight.w600),
                             ),
-                            const SizedBox(width: 10),
-                            ParamValue.actual(
-                              budgetMoney(e.figures.factBase),
-                              style: small,
-                            ),
+                            _boardFigures(e, small),
                           ],
                         ),
-                      ],
-                    ),
+                      ),
+                      _HideToggle(
+                        categoryId: e.category.id,
+                        hidden: hidden,
+                        onPressed: onToggleHidden,
+                      ),
+                    ],
                   ),
                 ),
               ),
@@ -1039,9 +1087,15 @@ class _PhoneBoardRow extends StatelessWidget {
 /// One category of a board as its own rounded glass block: the name, then the
 /// plan and the fact (icons, not words) with their amounts.
 class _BoardEntryBlock extends StatelessWidget {
-  const _BoardEntryBlock({required this.entry});
+  const _BoardEntryBlock({
+    required this.entry,
+    required this.hidden,
+    required this.onToggleHidden,
+  });
 
   final _BoardEntry entry;
+  final bool hidden;
+  final VoidCallback onToggleHidden;
 
   @override
   Widget build(BuildContext context) {
@@ -1065,23 +1119,19 @@ class _BoardEntryBlock extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(e.category.name),
-                  const SizedBox(height: 2),
-                  Wrap(
-                    spacing: 12,
-                    crossAxisAlignment: WrapCrossAlignment.center,
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      ParamValue.plan(
-                        budgetMoney(e.figures.planBase),
-                        style: small,
-                        iconAfter: true,
-                      ),
-                      ParamValue.actual(
-                        budgetMoney(e.figures.factBase),
-                        style: small,
+                      Expanded(child: Text(e.category.name)),
+                      _HideToggle(
+                        categoryId: e.category.id,
+                        hidden: hidden,
+                        onPressed: onToggleHidden,
                       ),
                     ],
                   ),
+                  const SizedBox(height: 2),
+                  _boardFigures(e, small),
                 ],
               ),
             ),
@@ -1090,6 +1140,49 @@ class _BoardEntryBlock extends StatelessWidget {
       ),
     );
   }
+}
+
+/// `plan [plan] |fact - plan| [fact] fact` of a board entry; scaled down
+/// rather than wrapped when the column is narrow.
+Widget _boardFigures(_BoardEntry e, TextStyle? style) => FittedBox(
+  fit: BoxFit.scaleDown,
+  alignment: Alignment.centerLeft,
+  child: PlanFactLine(
+    plan: budgetMoney(e.figures.planBase),
+    diff: budgetMoney((e.figures.factBase - e.figures.planBase).abs()),
+    fact: budgetMoney(e.figures.factBase),
+    style: style,
+    diffKey: ValueKey('budget-board-diff-${e.category.id}'),
+  ),
+);
+
+/// The eye icon in a board entry's top-right corner: hides the category into
+/// the "Hidden" group, or (there) brings it back.
+class _HideToggle extends StatelessWidget {
+  const _HideToggle({
+    required this.categoryId,
+    required this.hidden,
+    required this.onPressed,
+  });
+
+  final String categoryId;
+  final bool hidden;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) => IconButton(
+    key: ValueKey('budget-hide-$categoryId'),
+    tooltip: hidden ? 'Show on the boards' : 'Hide (move to Hidden)',
+    visualDensity: VisualDensity.compact,
+    padding: EdgeInsets.zero,
+    constraints: const BoxConstraints.tightFor(width: 28, height: 24),
+    iconSize: 18,
+    color: context.glass.textSecondary,
+    icon: Icon(
+      hidden ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+    ),
+    onPressed: onPressed,
+  );
 }
 
 /// Soft tints for the plan-vs-actual boards (translucent over the glass, so

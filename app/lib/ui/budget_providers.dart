@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/legacy.dart' show StateProvider;
 
 import '../core/time_codec.dart';
 import '../data/database.dart';
+import '../domain/app_settings_service.dart';
 import '../domain/budget_account_view.dart';
 import '../domain/budget_rules.dart';
 import '../domain/budget_tx_view_rules.dart';
@@ -26,6 +27,32 @@ final budgetCategoriesProvider =
       final db = ref.watch(databaseProvider);
       return db.select(db.budgetCategoriesTable).watch();
     });
+
+/// Categories hidden from the Overview boards with the eye icon.
+final budgetOverviewHiddenProvider = StreamProvider.autoDispose<Set<String>>((
+  ref,
+) {
+  final db = ref.watch(databaseProvider);
+  return AppSettingsService(db)
+      .watch(AppSettingKeys.budgetOverviewHidden)
+      .map(parseHiddenIds);
+});
+
+Set<String> parseHiddenIds(String raw) => {
+  for (final s in raw.split(','))
+    if (s.trim().isNotEmpty) s.trim(),
+};
+
+/// Hides [categoryId] on the Overview, or shows it again when it is hidden.
+Future<void> toggleOverviewHidden(AppDatabase db, String categoryId) async {
+  final settings = AppSettingsService(db);
+  final ids = parseHiddenIds(
+    await settings.get(AppSettingKeys.budgetOverviewHidden),
+  );
+  if (!ids.remove(categoryId)) ids.add(categoryId);
+  final sorted = ids.toList()..sort();
+  await settings.set(AppSettingKeys.budgetOverviewHidden, sorted.join(','));
+}
 
 final budgetSettingsProvider = StreamProvider.autoDispose<BudgetSettings>((
   ref,

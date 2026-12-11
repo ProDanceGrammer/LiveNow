@@ -143,7 +143,19 @@ class CategoryRows {
   int get hashCode => rows.length;
 }
 
-({String? amount, String? each, String? until}) _lineBits(BudgetCategory c) {
+/// The category a `% per month` category takes its percent of (null for any
+/// other unit, or when it is missing).
+BudgetCategory? percentSourceOf(
+  BudgetCategory c,
+  Map<String, BudgetCategory> byId,
+) => BudgetUnit.fromDb(c.unit) == BudgetUnit.percentPerMonth
+    ? byId[c.countPercentOfId]
+    : null;
+
+({String? amount, String? each, String? until}) _lineBits(
+  BudgetCategory c, {
+  BudgetCategory? percentOf,
+}) {
   final unit = BudgetUnit.fromDb(c.unit);
   final units = c.unitsPerMonth;
   final String? amount = unit == BudgetUnit.percentPerMonth
@@ -160,8 +172,18 @@ class CategoryRows {
   };
   final f = c.frequencyMonths;
   final end = dateTimeFromDb(c.endDate);
+  var amountText = amount == null ? null : '$amount per $unitName';
+  // A percent category names its source with that source's own entered data
+  // (price × units, every N months, end date), one level deep.
+  if (amountText != null && percentOf != null && percentOf.id != c.id) {
+    final src = _lineBits(percentOf);
+    final detail = [?src.amount, ?src.each, ?src.until].join(' · ');
+    amountText =
+        '$amountText of ${percentOf.name}'
+        '${detail.isEmpty ? '' : ' ($detail)'}';
+  }
   return (
-    amount: amount == null ? null : '$amount per $unitName',
+    amount: amountText,
     each: f == null ? null : 'each ${f == 1 ? 'month' : '${budgetNumber(f)} months'}',
     until: end == null ? null : 'until ${budgetDate(end)}',
   );
@@ -170,8 +192,11 @@ class CategoryRows {
 /// The entered fields of a category in two parts (the phone shows them on two
 /// rows): `12.5 × 4 per kg/lt` and `each 2 months · until 27-07-2026`. Either
 /// may be null; both null when the category has none of these data.
-({String? amount, String? schedule}) categoryLineParts(BudgetCategory c) {
-  final b = _lineBits(c);
+({String? amount, String? schedule}) categoryLineParts(
+  BudgetCategory c, {
+  BudgetCategory? percentOf,
+}) {
+  final b = _lineBits(c, percentOf: percentOf);
   final schedule = [?b.each, ?b.until].join(' · ');
   return (amount: b.amount, schedule: schedule.isEmpty ? null : schedule);
 }
@@ -180,9 +205,10 @@ class CategoryRows {
 /// caller draws the account icon + name after it):
 /// `12.5 × 4 per kg/lt each 2 months` (`× units` only when units per month
 /// is above 0; `each 1 month` in the singular), then `· until 27-07-2026`.
-/// Null when the category has none of these data.
-String? categoryLine(BudgetCategory c) {
-  final b = _lineBits(c);
+/// Null when the category has none of these data. A `% per month` category
+/// given its [percentOf] source adds `of <source> (<source's data>)`.
+String? categoryLine(BudgetCategory c, {BudgetCategory? percentOf}) {
+  final b = _lineBits(c, percentOf: percentOf);
   final text = [?b.amount, ?b.each].join(' ');
   final withEnd = [if (text.isNotEmpty) text, ?b.until].join(' · ');
   return withEnd.isEmpty ? null : withEnd;
@@ -231,9 +257,12 @@ final budgetCategoryRowsProvider = Provider.autoDispose<CategoryRows?>((ref) {
           depth: r.depth,
           hasChildren: r.hasChildren,
           collapsed: r.collapsed,
-          subline: categoryLine(c),
+          subline: categoryLine(c, percentOf: percentSourceOf(c, byId)),
           schedule: categoryLineParts(c).schedule,
-          amountLine: categoryLineParts(c).amount,
+          amountLine: categoryLineParts(
+            c,
+            percentOf: percentSourceOf(c, byId),
+          ).amount,
           accountName: account?.name,
           accountIcon: account?.icon,
           planText: f == null ? '—' : budgetMoney(f.planBase),

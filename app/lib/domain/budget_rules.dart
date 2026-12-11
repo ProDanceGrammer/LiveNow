@@ -528,14 +528,18 @@ class _Calc {
 
 double round3(double v) => (v * 1000).round() / 1000;
 
-enum BoardColumn { over, under, within }
+enum BoardColumn { shortfall, surplus, within }
 
-/// Where a category goes on the Over / Under / Within board: actual vs planned
-/// magnitude in the base currency, [tolerance] being the "close enough" band.
+/// Where a category goes on the Overview board. [fact] and [plan] are SIGNED
+/// base-currency figures (income +, expense -), so the comparison is signed:
+/// fact below plan = Shortfall (spent more, or received less, than planned),
+/// fact above plan = Surplus (spent less, or received more); within
+/// [tolerance] of each other = close to plan. Comparing sizes instead would
+/// put income received above its plan (plan 0, fact +20) into Shortfall.
 BoardColumn classifyPlanFact(double fact, double plan, double tolerance) {
-  final a = fact.abs(), b = plan.abs();
-  if ((a - b).abs() <= tolerance) return BoardColumn.within;
-  return a > b ? BoardColumn.over : BoardColumn.under;
+  final diff = fact - plan;
+  if (diff.abs() <= tolerance) return BoardColumn.within;
+  return diff < 0 ? BoardColumn.shortfall : BoardColumn.surplus;
 }
 
 class AccountBalance {

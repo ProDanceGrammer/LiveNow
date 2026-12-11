@@ -55,11 +55,14 @@ class ActionMatcher {
   /// [hint] (a name fragment, compared with [normalizeForMatch]) wins among the
   /// plausible (contained or within 2 h) timed actions. [bazaarMarker] (T5)
   /// wins over everything: that local day's action whose name contains it,
-  /// timed or all-day, the closest one to [atUtc].
+  /// timed or all-day, the closest one to [atUtc]. [markerDays] widens that
+  /// search to the local days up to that many days before and after (a note
+  /// dated by hand: the nearest such action within the window).
   Future<ActionMatch?> match(
     DateTime atUtc, {
     String? hint,
     String? bazaarMarker,
+    int markerDays = 0,
   }) async {
     final at = atUtc.toUtc();
     final dayStart = localDayStart(at);
@@ -69,7 +72,10 @@ class ActionMatcher {
     if (marker.isNotEmpty) {
       final rows = await _query(
         'a.start_at IS NOT NULL AND a.start_at >= ? AND a.start_at < ?',
-        [dayStart, dayEnd],
+        [
+          calendarAddDays(dayStart, -markerDays),
+          calendarAddDays(dayEnd, markerDays),
+        ],
       );
       final hits = rows.where((r) => _key(r.name).contains(marker)).toList();
       if (hits.isNotEmpty) {

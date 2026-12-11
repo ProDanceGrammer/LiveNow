@@ -9,6 +9,7 @@ library;
 import 'dart:math' as math;
 
 import '../../core/ids.dart';
+import '../../core/time_codec.dart';
 import '../../data/ai/llm_client.dart';
 import '../../data/database.dart';
 import '../budget_rules.dart';
@@ -56,6 +57,9 @@ class DraftBuild {
 
 const kShopActionName = '🛒 У магазин';
 const kBazaarActionName = '🍓 Базар';
+
+/// How many days around a bazaar note's own date its action is looked for.
+const kBazaarDateWindowDays = 3;
 
 const _snackWords = [
   // Ukrainian / English
@@ -993,7 +997,10 @@ class DraftBuilder {
     List<BudgetCategory> cats,
     String base,
   ) async {
-    final note = parseBazaarNote((source['text'] ?? '').toString());
+    final note = parseBazaarNote(
+      (source['text'] ?? '').toString(),
+      now: messageTime,
+    );
     final ctx = _Ctx(
       accounts: accounts,
       cats: cats,
@@ -1003,7 +1010,7 @@ class DraftBuilder {
       overrides: overrides,
     );
     ctx.snacksId = await planner.findSnacksCategory();
-    final at = (DateTime.tryParse('${overrides['at'] ?? ''}') ?? messageTime).toUtc();
+    var at = (DateTime.tryParse('${overrides['at'] ?? ''}') ?? messageTime).toUtc();
 
     // Cash account: TRY, remembered when there are several.
     final tryAccounts = [
@@ -1062,9 +1069,37 @@ class DraftBuilder {
     if (note.items.isEmpty) {
       ctx.notes.add('У нотатці немає позначених [x] рядків.');
     }
-    ctx.notes.add('Час покупки взято з часу повідомлення.');
-
-    final action = await _action(at, kBazaarActionName, 'базар');
+    // A note dated by hand (`22.10.2026`) is that day's purchase: it goes to
+    // the nearest action named like the note's first line (`базар`) within
+    // ±$kBazaarDateWindowDays days and takes that action's time; without one
+    // it is a new action at noon of that day. Undated: the message's time.
+    final DraftAction? action;
+    final noteDate = note.date;
+    if (noteDate != null && overrides['at'] == null) {
+      final day = noteDate;
+      at = receiptLocalToUtc(
+        '${day.year.toString().padLeft(4, '0')}-'
+        '${day.month.toString().padLeft(2, '0')}-'
+        '${day.day.toString().padLeft(2, '0')}T12:00',
+      );
+      action = await _bazaarAction(at, note.marker);
+      final start = action?.id == null
+          ? null
+          : (await (db.select(db.actionsTable)
+                      ..where((t) => t.id.equals(action!.id!)))
+                    .getSingleOrNull())
+                ?.startAt;
+      final startUtc = dateTimeFromDb(start);
+      if (startUtc != null) at = startUtc;
+      ctx.notes.add(
+        'Дату покупки взято з нотатки: '
+        '${day.day.toString().padLeft(2, '0')}.'
+        '${day.month.toString().padLeft(2, '0')}.${day.year}.',
+      );
+    } else {
+      ctx.notes.add('Час покупки взято з часу повідомлення.');
+      action = await _bazaarAction(at, note.marker, markerDays: 0);
+    }
     final card = DraftCard(
       jobKind: AiJobKind.bazaar,
       at: at,
@@ -1111,8 +1146,32 @@ class DraftBuilder {
     );
   }
 
-  Future<DraftAction?> _action(DateTime at, String newName, String? marker) async {
-    final m = await matcher.match(at, bazaarMarker: marker);
+  /// The bazaar action: the note's own marker line first (`Базар Кадикей`),
+  /// then the plain `базар`.
+  Future<DraftAction?> _bazaarAction(
+    DateTime at,
+    String? marker, {
+    int markerDays = kBazaarDateWindowDays,
+  }) async {
+    final own = marker?.trim() ?? '';
+    if (own.isNotEmpty && own.toLowerCase() != 'базар') {
+      final a = await _action(at, kBazaarActionName, own, markerDays: markerDays);
+      if (a?.matchKind == ActionMatchKind.bazaar.name) return a;
+    }
+    return _action(at, kBazaarActionName, 'базар', markerDays: markerDays);
+  }
+
+  Future<DraftAction?> _action(
+    DateTime at,
+    String newName,
+    String? marker, {
+    int markerDays = 0,
+  }) async {
+    final m = await matcher.match(
+      at,
+      bazaarMarker: marker,
+      markerDays: markerDays,
+    );
     if (m == null) return DraftAction(name: newName, isNew: true);
     final row = await (db.select(db.actionsTable)..where((t) => t.id.equals(m.actionId))).getSingleOrNull();
     return DraftAction(

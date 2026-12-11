@@ -162,6 +162,7 @@ void main() {
   testWidgets('Overview: totals use top-level categories; board columns', (
     tester,
   ) async {
+    late String foodId;
     await pump(
       tester,
       seed: () async {
@@ -187,15 +188,31 @@ void main() {
             accountCountId: acc,
           ),
         );
+        foodId = food;
         await b.createTransaction(
           categoryId: food,
           quantity: 5,
           date: DateTime.now().toUtc().subtract(const Duration(days: 3)),
         );
+        // Income with no plan that brought 20: better than plan.
+        final gift = await b.saveCategory(
+          CategoryInput(
+            name: 'Gift',
+            isIncome: true,
+            price: 20,
+            accountCountId: acc,
+          ),
+        );
+        await b.createTransaction(
+          categoryId: gift,
+          quantity: 1,
+          date: DateTime.now().toUtc().subtract(const Duration(days: 2)),
+        );
       },
     );
 
-    // Plan: (100 + 10) x 3 months = 330 spent; fact: 5 x 10 = 50 spent.
+    // Plan: (100 + 10) x 3 months = 330 spent (Gift has no plan: no units
+    // or frequency); fact: 5 x 10 = 50 spent, 20 received = -30.
     String valueOf(String key) => tester
         .widgetList<Text>(
           find.descendant(
@@ -207,23 +224,37 @@ void main() {
         .whereType<String>()
         .firstWhere((s) => s.contains('EUR'));
     expect(valueOf('budget-plan-total'), contains('330.00'));
-    expect(valueOf('budget-fact-total'), contains('50.00'));
-    // Rent: planned 300, nothing spent => "Plan above actual".
-    expect(
-      find.descendant(
-        of: find.byKey(const ValueKey('budget-board-under')),
-        matching: find.text('Rent'),
-      ),
-      findsOneWidget,
+    expect(valueOf('budget-fact-total'), contains('30.00'));
+    Finder inBoard(String board, String name) => find.descendant(
+      of: find.byKey(ValueKey('budget-board-$board')),
+      matching: find.text(name),
     );
-    // Food: spent 50 against a plan of 30 => "Actual above plan".
+    // Rent: planned -300, nothing spent => Surplus.
+    expect(inBoard('surplus', 'Rent'), findsOneWidget);
+    // Food: spent 50 against a plan of 30 => Shortfall.
+    expect(inBoard('shortfall', 'Food'), findsOneWidget);
+    // Income received (+20) above its plan (0): Surplus, not Shortfall.
+    expect(inBoard('surplus', 'Gift'), findsOneWidget);
+    expect(find.text('Shortfall'), findsOneWidget);
+    expect(find.text('Surplus'), findsOneWidget);
+    // The gap between plan and fact sits between their icons.
     expect(
-      find.descendant(
-        of: find.byKey(const ValueKey('budget-board-over')),
-        matching: find.text('Food'),
-      ),
-      findsOneWidget,
+      tester
+          .widget<Text>(find.byKey(ValueKey('budget-board-diff-$foodId')))
+          .data,
+      '20.00',
     );
+
+    // The eye icon moves Food into the Hidden group, and back.
+    expect(find.byKey(const ValueKey('budget-board-hidden')), findsNothing);
+    await tester.tap(find.byKey(ValueKey('budget-hide-$foodId')));
+    await settle(tester);
+    expect(inBoard('hidden', 'Food'), findsOneWidget);
+    expect(inBoard('shortfall', 'Food'), findsNothing);
+    await tester.tap(find.byKey(ValueKey('budget-hide-$foodId')));
+    await settle(tester);
+    expect(find.byKey(const ValueKey('budget-board-hidden')), findsNothing);
+    expect(inBoard('shortfall', 'Food'), findsOneWidget);
     await unmount(tester);
   });
 

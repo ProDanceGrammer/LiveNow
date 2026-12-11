@@ -10,6 +10,11 @@ abstract final class AppSettingKeys {
   static const giftName = 'people.gift_name';
   static const giftDays = 'people.gift_days';
 
+  /// Budget Overview: ids of the categories hidden with the eye icon (they
+  /// sit in a "Hidden" group under the boards), comma-separated. Synced, so
+  /// every device hides the same ones.
+  static const budgetOverviewHidden = 'budget.overview_hidden';
+
   static const Map<String, String> defaults = {
     meetPrefix: 'Meet ',
     overdueDays: '2',

@@ -37,6 +37,7 @@ import '../../data/ai/receipt_extractors.dart' show OcrLlmExtractor;
 import '../../data/database.dart';
 import '../action_service.dart';
 import '../budget_service.dart';
+import 'bazaar_parser.dart' show splitBazaarNote;
 import 'action_creator.dart';
 import 'action_matcher.dart';
 import 'ai_alias_db_source.dart';
@@ -581,6 +582,26 @@ class AiJobRunner {
     var photoSha = '';
     if (job.kind == AiJobKind.bazaar) {
       final text = payload.text ?? await _messageBody(payload.messageId) ?? '';
+      // Several dates in one note (`22.10.2026 ... 26.11.2026 ...`): one job
+      // per date, so each day has its own draft, action, Confirm and Undo. A
+      // part holds one date, so it is never split again.
+      final sections = splitBazaarNote(text, now: messageTime);
+      if (sections.length > 1) {
+        await _spawn(job, [
+          for (final s in sections)
+            (
+              kind: AiJobKind.bazaar,
+              payload: JobPayload(messageId: payload.messageId, text: s.text),
+            ),
+        ]);
+        await _replyAndFinish(
+          job,
+          'У нотатці ${sections.length} '
+          '${sections.length % 10 >= 2 && sections.length % 10 <= 4 && (sections.length % 100 < 12 || sections.length % 100 > 14) ? 'дати' : 'дат'}: '
+          'роблю окрему чернетку для кожної, по черзі.',
+        );
+        return;
+      }
       source = {'text': text};
     } else {
       blobs.addAll(release.isNotEmpty ? release : await _blobsOf(job, payload));

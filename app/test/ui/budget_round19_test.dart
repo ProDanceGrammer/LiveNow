@@ -290,6 +290,21 @@ void main() {
       expect(find.byKey(const ValueKey('category-tx-main')), findsOneWidget);
       expect(find.byKey(const ValueKey('category-tx-plan')), findsOneWidget);
       expect(find.byKey(const ValueKey('category-tx-fact')), findsOneWidget);
+      // Between the plan and fact icons: the gap |fact - plan|.
+      double figure(String key) => double.parse(
+        tester
+            .widget<Text>(find.byKey(ValueKey(key)))
+            .data!
+            .replaceAll('−', '-')
+            .replaceAll('+', ''),
+      );
+      expect(
+        figure('category-tx-diff'),
+        closeTo(
+          (figure('category-tx-fact') - figure('category-tx-plan')).abs(),
+          0.006,
+        ),
+      );
       expect(find.byKey(const ValueKey('category-tx-income')), findsNothing);
       expect(find.byKey(const ValueKey('category-tx-expense')), findsNothing);
       // 2 x 100 TRY at 40 TRY per EUR = 5 EUR spent.

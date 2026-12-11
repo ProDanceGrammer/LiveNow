@@ -104,15 +104,6 @@ class CategoryTransactionsPanel extends ConsumerWidget {
       ),
     );
 
-    Widget figure(Widget icon, String text, {Key? key}) => Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        icon,
-        const SizedBox(width: 4),
-        Text(text, key: key, style: muted),
-      ],
-    );
-
     final header = Padding(
       padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
       child: Column(
@@ -158,22 +149,28 @@ class CategoryTransactionsPanel extends ConsumerWidget {
           ],
           if (figures != null) ...[
             const SizedBox(height: 6),
-            // Plan first, then Fact, for the budget settings period.
-            Wrap(
-              spacing: 20,
-              runSpacing: 2,
-              children: [
-                figure(
-                  const ParamIcon(Param.plan, size: 16, tapToShow: true),
-                  '${budgetMoney(figures.planBase, sign: true)} $base',
-                  key: const ValueKey('category-tx-plan'),
-                ),
-                figure(
-                  const ParamIcon(Param.actual, size: 16, tapToShow: true),
-                  '${budgetMoney(figures.factBase, sign: true)} $base',
-                  key: const ValueKey('category-tx-fact'),
-                ),
-              ],
+            // Plan, the gap, then Fact, for the budget settings period, read
+            // like the Overview boards: `plan [plan] |gap| [fact] fact base`.
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  PlanFactLine(
+                    plan: budgetMoney(figures.planBase, sign: true),
+                    diff: budgetMoney(
+                      (figures.factBase - figures.planBase).abs(),
+                    ),
+                    fact: budgetMoney(figures.factBase, sign: true),
+                    style: muted,
+                    planKey: const ValueKey('category-tx-plan'),
+                    diffKey: const ValueKey('category-tx-diff'),
+                    factKey: const ValueKey('category-tx-fact'),
+                  ),
+                  Text(' $base', style: muted),
+                ],
+              ),
             ),
           ],
         ],

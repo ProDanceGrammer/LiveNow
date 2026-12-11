@@ -16,7 +16,7 @@ import '../../domain/action_service.dart' show ActionDraft;
 import '../../domain/budget_service.dart';
 import '../../domain/name_sort.dart';
 import '../account_icon_codec.dart';
-import '../budget_category_rows.dart' show categoryLine;
+import '../budget_category_rows.dart' show categoryLine, percentSourceOf;
 import '../budget_providers.dart';
 import '../dialog_stack.dart';
 import '../layout.dart';
@@ -255,7 +255,10 @@ class _CategoryPickerDialogState extends ConsumerState<_CategoryPickerDialog> {
                             // N months" so similar names can be told apart.
                             subtitle: switch ([
                               if (c.parentId != null) byId[c.parentId]?.name,
-                              categoryLine(c),
+                              categoryLine(
+                                c,
+                                percentOf: percentSourceOf(c, byId),
+                              ),
                             ].whereType<String>().where((s) => s.isNotEmpty)) {
                               final parts when parts.isEmpty => null,
                               final parts => Text(parts.join(' · ')),
@@ -1297,6 +1300,19 @@ class _BudgetCategoryDialogState extends ConsumerState<BudgetCategoryDialog> {
                   },
                 ),
               ),
+              // What the source holds: its price × units, every N months and
+              // end date, so the percent can be judged here.
+              if (byId[_percentOfId] case final src?)
+                if (categoryLine(src, percentOf: percentSourceOf(src, byId))
+                    case final line?)
+                  Padding(
+                    key: const ValueKey('category-percent-of-line'),
+                    padding: const EdgeInsets.only(top: 4, left: 4),
+                    child: Text(
+                      line,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
             ],
             ]),
             ..._sec(context, 'Accounts', accountFields),
@@ -1381,7 +1397,10 @@ class _BudgetCategoryDialogState extends ConsumerState<BudgetCategoryDialog> {
                   _blockRow(
                     key: ValueKey('category-sub-${c.id}'),
                     title: c.name,
-                    subtitle: categoryLine(c),
+                    subtitle: categoryLine(
+                      c,
+                      percentOf: percentSourceOf(c, byId),
+                    ),
                     onTap: () =>
                         BudgetCategoryDialog.show(context, existing: c),
                   ),

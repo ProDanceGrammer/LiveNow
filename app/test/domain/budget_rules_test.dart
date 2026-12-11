@@ -436,10 +436,21 @@ void main() {
     });
 
     test('classifyPlanFact', () {
-      expect(classifyPlanFact(-120, -100, 10), BoardColumn.over);
-      expect(classifyPlanFact(-50, -100, 10), BoardColumn.under);
+      expect(classifyPlanFact(-120, -100, 10), BoardColumn.shortfall);
+      expect(classifyPlanFact(-50, -100, 10), BoardColumn.surplus);
       expect(classifyPlanFact(-95, -100, 10), BoardColumn.within);
       expect(classifyPlanFact(-110, -100, 10), BoardColumn.within);
+    });
+
+    test('classifyPlanFact compares signed figures (income)', () {
+      // Planned to receive 0, received 20: better than plan.
+      expect(classifyPlanFact(20, 0, 10), BoardColumn.surplus);
+      // Planned -5.10, received +2086.15 on balance: better than plan.
+      expect(classifyPlanFact(2086.15, -5.10, 10), BoardColumn.surplus);
+      // Planned income 12500, received 11600: worse than plan.
+      expect(classifyPlanFact(11600, 12500, 10), BoardColumn.shortfall);
+      // Planned income 1000, received 1500: better.
+      expect(classifyPlanFact(1500, 1000, 10), BoardColumn.surplus);
     });
   });
 

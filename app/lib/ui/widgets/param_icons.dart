@@ -201,6 +201,60 @@ class ParamValue extends StatelessWidget {
   }
 }
 
+/// Plan and fact with the gap between them, read like the Position label
+/// ("Position [plan][fact]"): `plan [plan icon] difference [fact icon] fact`.
+/// The three numbers are separate `Text`s (tests find each one); [planKey],
+/// [diffKey] and [factKey] go on them.
+class PlanFactLine extends StatelessWidget {
+  const PlanFactLine({
+    super.key,
+    required this.plan,
+    required this.diff,
+    required this.fact,
+    this.style,
+    this.iconSize = 16,
+    this.planKey,
+    this.diffKey,
+    this.factKey,
+  });
+
+  final String plan;
+
+  /// Absolute difference between fact and plan, already formatted.
+  final String diff;
+  final String fact;
+  final TextStyle? style;
+  final double iconSize;
+  final Key? planKey;
+  final Key? diffKey;
+  final Key? factKey;
+
+  @override
+  Widget build(BuildContext context) {
+    final base = style ?? DefaultTextStyle.of(context).style;
+    final c = style?.color ?? context.glass.textSecondary;
+    final text = base.copyWith(color: c);
+    Widget icon(Param p) => Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 3),
+      child: ParamIcon(p, color: c, size: iconSize, tapToShow: true),
+    );
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(plan, key: planKey, style: text),
+        icon(Param.plan),
+        Text(
+          diff,
+          key: diffKey,
+          style: text.copyWith(fontWeight: FontWeight.w600),
+        ),
+        icon(Param.actual),
+        Text(fact, key: factKey, style: text),
+      ],
+    );
+  }
+}
+
 /// Paints one parameter icon in the 24x24 design box scaled to [size].
 class ParamIconPainter extends CustomPainter {
   ParamIconPainter(this.param, this.color, this.size);

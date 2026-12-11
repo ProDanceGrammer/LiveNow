@@ -77,4 +77,59 @@ void main() {
   test('B note total is the sum of the paid totals', () {
     expect(parseBazaarNote(note).total, 65 + 20 + 20 + 200);
   });
+
+  group('dates and marker', () {
+    const twoDays = 'базар\n22.10.2026\n- [x] Огірки 15/20=0,75\n- [x] Огірки 10/10=1\n'
+        '- [x] Помідори 50/50=1\n- [x] Сир 155\n- [x] Банани 200\n- [x] Сир 170\n'
+        '- [x] Зелень 207\n\n26.11.2026\n- [x] Огірки 40/30=1,333\n'
+        '- [x] Помідори 30/30=1\n- [x] Перець 50/50=1\n- [x] Банани 50/65=0,769';
+
+    test('header dates in the usual spellings', () {
+      final now = DateTime(2026, 12, 11);
+      expect(bazaarHeaderDate('22.10.2026'), DateTime(2026, 10, 22));
+      expect(bazaarHeaderDate('22.10.26'), DateTime(2026, 10, 22));
+      expect(bazaarHeaderDate('22/10/2026'), DateTime(2026, 10, 22));
+      expect(bazaarHeaderDate('2026-10-22'), DateTime(2026, 10, 22));
+      expect(bazaarHeaderDate('базар 26.11.2026:'), DateTime(2026, 11, 26));
+      // No year: this year, or last year when it would be in the future.
+      expect(bazaarHeaderDate('22.10', now: now), DateTime(2026, 10, 22));
+      expect(bazaarHeaderDate('25.12', now: now), DateTime(2025, 12, 25));
+      expect(bazaarHeaderDate('31.02.2026'), isNull);
+      expect(bazaarHeaderDate('базар'), isNull);
+    });
+
+    test('a note keeps its first date and its marker line', () {
+      final n = parseBazaarNote(twoDays);
+      expect(n.marker, 'базар');
+      expect(n.date, DateTime(2026, 10, 22));
+      expect(n.items, hasLength(11), reason: 'parsing alone still reads every line');
+      expect(parseBazaarNote('- [x] Морква 20').date, isNull);
+      expect(parseBazaarNote('- [x] Морква 20').marker, isNull);
+    });
+
+    test('split: one part per date, each with the marker and its own lines', () {
+      final parts = splitBazaarNote(twoDays);
+      expect(parts.map((p) => p.date), [DateTime(2026, 10, 22), DateTime(2026, 11, 26)]);
+      final first = parseBazaarNote(parts[0].text);
+      final second = parseBazaarNote(parts[1].text);
+      expect(first.marker, 'базар');
+      expect(first.date, DateTime(2026, 10, 22));
+      expect(first.items.map((i) => i.name), ['Огірки', 'Огірки', 'Помідори', 'Сир', 'Банани', 'Сир', 'Зелень']);
+      expect(second.marker, 'базар');
+      expect(second.date, DateTime(2026, 11, 26));
+      expect(second.items.map((i) => i.name), ['Огірки', 'Помідори', 'Перець', 'Банани']);
+      // A part is never split again.
+      expect(splitBazaarNote(parts[1].text), hasLength(1));
+    });
+
+    test('split: no dates or one date = the note itself; empty dates dropped', () {
+      expect(splitBazaarNote('- [x] Морква 20').single.text, '- [x] Морква 20');
+      expect(splitBazaarNote('- [x] Морква 20').single.date, isNull);
+      const one = '22.10.2026\n- [x] Морква 20\n26.11.2026\n';
+      final parts = splitBazaarNote(one);
+      expect(parts.single.text, one);
+      expect(parts.single.date, DateTime(2026, 10, 22));
+    });
+  });
 }
+
