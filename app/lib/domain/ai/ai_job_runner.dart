@@ -38,6 +38,7 @@ import '../../data/database.dart';
 import '../action_service.dart';
 import '../budget_service.dart';
 import 'bazaar_parser.dart' show splitBazaarNote;
+import 'conversion_rules.dart';
 import 'action_creator.dart';
 import 'action_matcher.dart';
 import 'ai_alias_db_source.dart';
@@ -214,6 +215,11 @@ class AiJobRunner {
             .get();
     for (final j in jobs) {
       if (!AiJobKind.recordsBatch(j.kind)) continue;
+      if (j.kind == AiJobKind.conversion) {
+        final applied = (JobPayload.decode(j.payloadJson).conversion?['applied'] as num?)?.toInt() ?? 0;
+        if ((await _conversionAnswers(j)).length > applied) return j;
+        continue;
+      }
       if (j.kind == AiJobKind.statement) {
         final s = await _stmtState(j);
         if (s != null &&
@@ -548,6 +554,8 @@ class AiJobRunner {
         await _startText(job);
       case AiJobKind.statement:
         await _startStatement(job);
+      case AiJobKind.conversion:
+        await _startConversion(job);
       default:
         throw AiJobFailure('Невідомий тип завдання: ${job.kind}.');
     }
@@ -845,6 +853,7 @@ class AiJobRunner {
 
   Future<void> _resume(AiJob job) async {
     if (job.kind == AiJobKind.statement) return _resumeStatement(job);
+    if (job.kind == AiJobKind.conversion) return _resumeConversion(job);
     final d = await _draftOf(job);
     if (d == null) throw const AiJobFailure('Чернетку не знайдено.');
     await _setJob(job.id, state: AiJobState.running, stage: AiStage.matching);
@@ -1933,22 +1942,44 @@ class AiJobRunner {
   /// receipt recorded earlier, as a separate screenshot job would.
   Future<void> _startPhotos(AiJob job) async {
     final payload = JobPayload.decode(job.payloadJson);
-    final blobs = [
+    final allBlobs = [
       for (final b in await _blobsOf(job, payload))
         if ((b.data ?? '').isNotEmpty) b,
     ];
-    if (blobs.isEmpty) {
+    if (allBlobs.isEmpty) {
       throw const AiJobFailure('Фото не знайдено: надішліть їх ще раз.');
+    }
+    final reads = <({ScreenshotReading? reading, String rows, List<double> amounts})>[];
+    for (var i = 0; i < allBlobs.length; i++) {
+      await _step(job, JobSteps.ocr, detail: allBlobs.length > 1 ? 'photo ${i + 1} of ${allBlobs.length}' : null);
+      reads.add(await _screenshotReading(allBlobs[i], now: await _messageTime(job, payload)));
+    }
+    // Two screenshots that are ONE conversion between own accounts (-300 \$
+    // out, +14 000 ₴ in): a job of their own that asks for a Confirm. The
+    // others go on as usual.
+    final paired = await _conversionPairs(job, payload, allBlobs, reads);
+    final blobs = [
+      for (var i = 0; i < allBlobs.length; i++)
+        if (!paired.contains(i)) allBlobs[i],
+    ];
+    if (blobs.isEmpty) {
+      await _replyAndFinish(
+        job,
+        paired.length == 2
+            ? 'Схоже на конвертацію між вашими рахунками: перевірте й підтвердіть нижче.'
+            : 'Знайшов ${paired.length ~/ 2} конвертації між вашими рахунками: перевірте й підтвердіть кожну.',
+      );
+      return;
     }
     final receipts = <AiBlob>[];
     final receiptRows = <String>[];
     final receiptAmounts = <List<double>>[];
     final shotBlobs = <AiBlob>[];
     final shots = <ScreenshotReading>[];
-    for (var i = 0; i < blobs.length; i++) {
-      final b = blobs[i];
-      await _step(job, JobSteps.ocr, detail: blobs.length > 1 ? 'photo ${i + 1} of ${blobs.length}' : null);
-      final read = await _screenshotReading(b, now: await _messageTime(job, payload));
+    for (var i = 0; i < allBlobs.length; i++) {
+      if (paired.contains(i)) continue;
+      final b = allBlobs[i];
+      final read = reads[i];
       final reading = read.reading;
       if (reading == null) {
         receipts.add(b);
@@ -2129,15 +2160,16 @@ class AiJobRunner {
   /// derived from the parent, so running this again adds nothing.
   Future<void> _spawn(
     AiJob parent,
-    List<({String kind, JobPayload payload})> kids,
-  ) async {
+    List<({String kind, JobPayload payload})> kids, {
+    String role = 'job',
+  }) async {
     for (var i = 0; i < kids.length; i++) {
       final now = _stamp();
       await db
           .into(db.aiJobsTable)
           .insert(
             AiJobsTableCompanion.insert(
-              id: deriveId(parent.id, 'job', i),
+              id: deriveId(parent.id, role, i),
               threadId: parent.threadId,
               kind: Value(kids[i].kind),
               state: const Value(AiJobState.queued),
@@ -2149,6 +2181,226 @@ class AiJobRunner {
             mode: InsertMode.insertOrIgnore,
           );
     }
+  }
+
+  // ===========================================================================
+  // Conversion: two screenshots of one move between own accounts
+  // ===========================================================================
+
+  /// Asks the model ONCE which photos of the message are a conversion pair,
+  /// spawns a `conversion` job per checked pair and returns the indexes of the
+  /// paired photos. Only when some photo reads as money coming IN (a receipt
+  /// message costs no model call) and a model is set up.
+  Future<Set<int>> _conversionPairs(
+    AiJob job,
+    JobPayload payload,
+    List<AiBlob> blobs,
+    List<({ScreenshotReading? reading, String rows, List<double> amounts})> reads,
+  ) async {
+    final client = llm;
+    if (client == null || blobs.length < 2) return const {};
+    if (!reads.any((r) => r.reading?.incoming ?? false)) return const {};
+    final accounts = await db.select(db.budgetAccountsTable).get();
+    final currencies = {for (final a in accounts) a.currency.toUpperCase()};
+    if (currencies.isEmpty) return const {};
+    List<ConversionProposal> pairs;
+    try {
+      await _step(job, JobSteps.model);
+      final reply = await client.runPrompt(
+        conversionPrompt(
+          screens: [for (final r in reads) r.rows],
+          currencies: currencies.toList()..sort(),
+        ),
+      );
+      pairs = parseConversionPairs(
+        reply,
+        screens: [for (final r in reads) r.rows],
+        dates: [for (final r in reads) r.reading?.date],
+        currencies: currencies,
+        isoLocal: isoLocalOf,
+      );
+    } on Object catch (e) {
+      if (e is AiUnreachableException || e is AiCancelledException) rethrow;
+      return const {};
+    }
+    // The money must come IN on the "in" screenshot (no minus read there).
+    pairs = [
+      for (final c in pairs)
+        if (reads[c.inIndex].reading?.incoming ?? false) c,
+    ];
+    if (pairs.isEmpty) return const {};
+    await _spawn(job, [
+      for (final c in pairs)
+        (
+          kind: AiJobKind.conversion,
+          payload: JobPayload(
+            messageId: payload.messageId,
+            blobIds: [blobs[c.outIndex].id, blobs[c.inIndex].id],
+            conversion: c.toJson(),
+          ),
+        ),
+    ], role: 'conversion');
+    return {for (final c in pairs) ...[c.outIndex, c.inIndex]};
+  }
+
+  static const _convFrom = 'conv_from';
+  static const _convTo = 'conv_to';
+  static const _convOk = 'conv_ok';
+
+  Future<void> _startConversion(AiJob job) async {
+    final p = ConversionProposal.fromJson(JobPayload.decode(job.payloadJson).conversion);
+    if (p == null) throw const AiJobFailure('Конвертацію не знайдено.');
+    await _putMessage(
+      deriveId(job.id, 'conversion'),
+      job,
+      role: AiRole.assistant,
+      kind: AiMessageKind.text,
+      body:
+          'Схоже на конвертацію: −${fmtMoney(p.outAmount)} ${p.outCurrency} → '
+          '+${fmtMoney(p.inAmount)} ${p.inCurrency} '
+          '(курс ${fmtMoney(p.rate)} ${p.inCurrency} за 1 ${p.outCurrency})'
+          '${p.at == null ? '' : ', ${p.at!.substring(0, 10)}'}. '
+          'Це буде дві транзакції: витрата з одного рахунку і надходження на інший.',
+    );
+    await _conversionStep(job, p);
+  }
+
+  Future<void> _resumeConversion(AiJob job) async {
+    final payload = JobPayload.decode(job.payloadJson);
+    final p = ConversionProposal.fromJson(payload.conversion);
+    if (p == null) throw const AiJobFailure('Конвертацію не знайдено.');
+    await _setJob(job.id, state: AiJobState.running, stage: AiStage.matching);
+    _progress?.plan(_stepsFor(job, resume: true));
+    await _step(job, JobSteps.apply);
+    // Remember how many answers are read, so the job is resumed only for new ones.
+    final answered = (await _conversionAnswers(job)).length;
+    await (db.update(db.aiJobsTable)..where((t) => t.id.equals(job.id))).write(
+      AiJobsTableCompanion(
+        payloadJson: Value(
+          JobPayload(
+            messageId: payload.messageId,
+            blobIds: payload.blobIds,
+            conversion: {...payload.conversion!, 'applied': answered},
+          ).encode(),
+        ),
+        updatedAt: Value(_stamp()),
+      ),
+    );
+    await _conversionStep(job, p);
+  }
+
+  /// The answered questions of a conversion job: id -> (answer, option id).
+  Future<Map<String, ({String answer, String? id})>> _conversionAnswers(AiJob job) async {
+    final out = <String, ({String answer, String? id})>{};
+    for (final m in await _questionMessages(job)) {
+      for (final q in _card(m).questions) {
+        if (q.answer != null) out[q.id] = (answer: q.answer!, id: q.answerId);
+      }
+    }
+    return out;
+  }
+
+  /// Resolves the two accounts (by currency; an answer wins), asks what is
+  /// still open plus the Confirm, and writes the transfer once confirmed. "No"
+  /// turns both screenshots into jobs of their own.
+  Future<void> _conversionStep(AiJob job, ConversionProposal p) async {
+    final answers = await _conversionAnswers(job);
+    final accounts = await db.select(db.budgetAccountsTable).get();
+    final ok = answers[_convOk];
+    if (ok != null && _isNo(ok)) {
+      final payload = JobPayload.decode(job.payloadJson);
+      await _spawn(job, [
+        for (final b in payload.blobIds)
+          (
+            kind: AiJobKind.screenshot,
+            payload: JobPayload(messageId: payload.messageId, blobIds: [b]),
+          ),
+      ], role: 'shot');
+      await _replyAndFinish(job, 'Добре: обробляю ці скріншоти як окремі операції.');
+      return;
+    }
+    BudgetAccount? pick(String qid, String currency, BudgetAccount? not) {
+      final a = answers[qid];
+      if (a != null) {
+        final byId = accounts.where((x) => x.id == a.id).firstOrNull;
+        if (byId != null) return byId;
+        final typed = a.answer.trim().toLowerCase();
+        final byName = accounts.where((x) => x.name.trim().toLowerCase() == typed).toList();
+        if (byName.length == 1) return byName.first;
+      }
+      final same = [
+        for (final x in accounts)
+          if (x.currency.toUpperCase() == currency && x.id != not?.id) x,
+      ];
+      return same.length == 1 ? same.first : null;
+    }
+
+    final src = pick(_convFrom, p.outCurrency, null);
+    final dst = pick(_convTo, p.inCurrency, src);
+    List<BudgetAccount> optionsFor(String currency) {
+      final same = [
+        for (final x in accounts)
+          if (x.currency.toUpperCase() == currency) x,
+      ];
+      return same.isEmpty ? accounts : same;
+    }
+
+    final questions = <Question>[];
+    if (src == null) {
+      final opts = optionsFor(p.outCurrency);
+      questions.add(Question(
+        id: _convFrom,
+        text: 'З якого рахунку пішли ${fmtMoney(p.outAmount)} ${p.outCurrency}?',
+        options: [for (final a in opts) a.name],
+        optionIds: [for (final a in opts) a.id],
+      ));
+    }
+    if (dst == null) {
+      final opts = optionsFor(p.inCurrency);
+      questions.add(Question(
+        id: _convTo,
+        text: 'На який рахунок прийшли ${fmtMoney(p.inAmount)} ${p.inCurrency}?',
+        options: [for (final a in opts) a.name],
+        optionIds: [for (final a in opts) a.id],
+      ));
+    }
+    if (ok == null) {
+      questions.add(Question(
+        id: _convOk,
+        text: 'Записати конвертацію'
+            '${src == null ? '' : ' з «${src.name}»'}'
+            '${dst == null ? '' : ' на «${dst.name}»'}?',
+        options: const ['Записати', 'Це окремі операції'],
+        optionIds: const ['yes', 'no'],
+        recommended: 0,
+      ));
+    }
+    if (questions.isNotEmpty || src == null || dst == null) {
+      await _syncQuestions(job, questions);
+      await _wait(job, true);
+      return;
+    }
+    if (src.id == dst.id) {
+      await _replyAndFinish(job, 'Потрібні два різні рахунки: нічого не записано.');
+      return;
+    }
+    DateTime? at;
+    if (p.at != null) {
+      try {
+        at = receiptLocalToUtc(p.at!);
+      } on FormatException {
+        at = null;
+      }
+    }
+    await _writeTransfer(job, src, dst, amount: p.outAmount, destAmount: p.inAmount, at: at);
+    await _releasePhotos(await _blobsOf(job, JobPayload.decode(job.payloadJson)));
+  }
+
+  static bool _isNo(({String answer, String? id}) a) {
+    if (a.id == 'no') return true;
+    if (a.id == 'yes') return false;
+    final t = a.answer.trim().toLowerCase();
+    return t.startsWith('ні') || t.startsWith('нi') || t.startsWith('no') || t.contains('окрем');
   }
 
   // ===========================================================================
@@ -2713,15 +2965,19 @@ class AiJobRunner {
     required double amount,
     String? amountCurrency,
     DateTime? at,
+    double? destAmount,
   }) async {
     final sameCurrency = src.currency.toUpperCase() == dst.currency.toUpperCase();
+    // Both sides known (a conversion read off two screenshots): no rates needed.
+    final known = destAmount;
     double convert(double v, BudgetAccount from, BudgetAccount to) =>
         (v / from.rateToBase * to.rateToBase * 100).round() / 100;
     final inDest = !sameCurrency &&
         amountCurrency != null &&
         dst.currency.toUpperCase() == amountCurrency.toUpperCase();
-    final sourceAmount = inDest ? convert(amount, dst, src) : amount;
-    final destAmount = sameCurrency ? amount : (inDest ? amount : convert(amount, src, dst));
+    final sourceAmount = known != null ? amount : (inDest ? convert(amount, dst, src) : amount);
+    final received = known ??
+        (sameCurrency ? amount : (inDest ? amount : convert(amount, src, dst)));
     final when = at ?? _clock().toUtc();
     final payload = JobPayload.decode(job.payloadJson);
     await _setJob(job.id, state: AiJobState.committing, stage: AiStage.saving);
@@ -2731,7 +2987,7 @@ class AiJobRunner {
         sourceAccountId: src.id,
         destAccountId: dst.id,
         sourceAmount: sourceAmount,
-        destAmount: destAmount,
+        destAmount: received,
         sourceRate: src.rateToBase,
         destRate: dst.rateToBase,
         date: when,
@@ -2768,8 +3024,8 @@ class AiJobRunner {
         body:
             'Переказ записано (пакет ${batch.substring(0, 8)}): '
             '${fmtMoney(sourceAmount)} ${src.currency} ${src.name} → '
-            '${fmtMoney(destAmount)} ${dst.currency} ${dst.name}.'
-            '${sameCurrency ? '' : ' Суму отримання пораховано за курсами рахунків.'}',
+            '${fmtMoney(received)} ${dst.currency} ${dst.name}.'
+            '${sameCurrency || known != null ? '' : ' Суму отримання пораховано за курсами рахунків.'}',
         contentJson: jsonEncode({
           'v': 1,
           'batch_id': batch,

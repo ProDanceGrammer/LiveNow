@@ -92,6 +92,14 @@ abstract final class AiJobKind {
   /// answers with one summary draft (`{type: 'statement', ...}`).
   static const statement = 'statement';
 
+  /// Two bank screenshots of one message that are ONE conversion between the
+  /// user's own accounts (money out of one, the same value into another): a
+  /// child job of a `photos` job, made by the hub. Payload `conversion` =
+  /// the proposal (amounts, currencies, day), `blob_ids` = [out, in]. Asks
+  /// which accounts (when a currency has several) and for a Confirm; then
+  /// writes the transfer, or treats both as separate screenshots.
+  static const conversion = 'conversion';
+
   /// Jobs that make a draft / record a batch of transactions. A text job counts
   /// too: a purchase told in words makes a draft (transfers finish at once).
   static bool recordsBatch(String kind) =>
@@ -100,7 +108,8 @@ abstract final class AiJobKind {
       kind == photos ||
       kind == text ||
       kind == screenshot ||
-      kind == statement;
+      kind == statement ||
+      kind == conversion;
 }
 
 /// Stage strings the worker writes to `ai_jobs.stage` and the status message.
@@ -429,7 +438,12 @@ class JobPayload {
     this.planCategory,
     this.planItem,
     this.planRecipient,
+    this.conversion,
   });
+
+  /// A `conversion` job: the proposal (see `ConversionProposal.toJson`) plus
+  /// `applied` = how many answers the hub has already read.
+  final Map<String, dynamic>? conversion;
 
   /// What the user's message said about this receipt (read once by the parent
   /// job, see `MessagePlan`): the category every line goes in, what was bought,
@@ -465,6 +479,7 @@ class JobPayload {
     if (planCategory != null) 'plan_category': planCategory,
     if (planItem != null) 'plan_item': planItem,
     if (planRecipient != null) 'plan_recipient': planRecipient,
+    if (conversion != null) 'conversion': conversion,
   });
 
   factory JobPayload.decode(String json) {
@@ -487,6 +502,9 @@ class JobPayload {
         planCategory: j['plan_category']?.toString(),
         planItem: j['plan_item']?.toString(),
         planRecipient: j['plan_recipient']?.toString(),
+        conversion: j['conversion'] is Map
+            ? Map<String, dynamic>.from(j['conversion'] as Map)
+            : null,
       );
     } catch (_) {
       return const JobPayload();
