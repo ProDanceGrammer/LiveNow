@@ -62,7 +62,10 @@ class ShareViewController: UIViewController {
       }
     }
     guard !items.isEmpty else {
-      finish(after: 1.5, text: "Nothing LiveNow can read here.")
+      // The offered types, so a screenshot of this message tells what failed.
+      let types = Set(providers.flatMap { $0.registeredTypeIdentifiers })
+        .sorted().joined(separator: ", ")
+      finish(after: 4, text: "Nothing LiveNow can read here.\n(\(types.isEmpty ? "no items" : types))")
       return
     }
     let board = UIPasteboard(name: Self.boardName, create: true)
@@ -142,23 +145,46 @@ class ShareViewController: UIViewController {
   }
 
   /// A shared picture as JPEG or PNG bytes (HEIC and the rest re-encoded).
+  /// Photos offer image data; the screenshot editor offers only a UIImage
+  /// object (`com.apple.uikit.image`), other apps a file URL: all are tried.
   private func loadImage(_ p: NSItemProvider) async -> Data? {
-    guard p.hasItemConformingToTypeIdentifier(UTType.image.identifier) else { return nil }
-    let data: Data? = await withCheckedContinuation { cont in
-      p.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
-        cont.resume(returning: data)
+    if p.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+      let data: Data? = await withCheckedContinuation { cont in
+        p.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
+          cont.resume(returning: data)
+        }
+      }
+      if let data, data.count <= Self.maxImageBytes, let out = Self.jpegOrPng(data) {
+        return out
       }
     }
-    if let data, data.count <= Self.maxImageBytes { return Self.jpegOrPng(data) }
-    // Some apps share only a UIImage object.
-    let object: UIImage? = await withCheckedContinuation { cont in
-      if p.canLoadObject(ofClass: UIImage.self) {
+    if p.canLoadObject(ofClass: UIImage.self) {
+      let object: UIImage? = await withCheckedContinuation { cont in
         p.loadObject(ofClass: UIImage.self) { obj, _ in cont.resume(returning: obj as? UIImage) }
-      } else {
-        cont.resume(returning: nil)
+      }
+      if let jpeg = object?.jpegData(compressionQuality: 0.92) { return jpeg }
+    }
+    // Last resort: whatever each registered type hands over.
+    for type in p.registeredTypeIdentifiers {
+      let item: NSSecureCoding? = await withCheckedContinuation { cont in
+        p.loadItem(forTypeIdentifier: type, options: nil) { item, _ in
+          cont.resume(returning: item)
+        }
+      }
+      if let image = item as? UIImage, let jpeg = image.jpegData(compressionQuality: 0.92) {
+        return jpeg
+      }
+      if let data = item as? Data, data.count <= Self.maxImageBytes,
+         let out = Self.jpegOrPng(data) {
+        return out
+      }
+      if let url = item as? URL, url.isFileURL,
+         let data = try? Data(contentsOf: url), data.count <= Self.maxImageBytes,
+         let out = Self.jpegOrPng(data) {
+        return out
       }
     }
-    return object?.jpegData(compressionQuality: 0.92)
+    return nil
   }
 
   private static func jpegOrPng(_ data: Data) -> Data? {

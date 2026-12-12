@@ -176,6 +176,11 @@ void main() {
     await settle(tester);
     await tester.pump(const Duration(milliseconds: 400));
 
+    // A group's dialog shows its plan fields too: the block is further down.
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('category-parent-add')),
+    );
+    await tester.pump();
     await tester.tap(find.byKey(const ValueKey('category-parent-add')));
     await settle(tester);
     await tester.pump(const Duration(milliseconds: 400));

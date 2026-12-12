@@ -1152,8 +1152,10 @@ class _BudgetCategoryDialogState extends ConsumerState<BudgetCategoryDialog> {
           if (isGroup) ...[
             _gap,
             const Text(
-              'This is a group: its totals are the sum of its '
-              'sub-categories, so price, units and frequency are ignored.',
+              key: ValueKey('category-group-note'),
+              'This is a group: its fact is the sum of its sub-categories. '
+              'Plan: values entered here replace the sub-categories\' plans; '
+              'leave them empty to sum the sub-categories.',
             ),
           ],
           _gap,
@@ -1182,10 +1184,9 @@ class _BudgetCategoryDialogState extends ConsumerState<BudgetCategoryDialog> {
                   onChanged: (v) => setState(() => _isIncome = v),
                 ),
               ),
-              // A group ignores it, so only a real category shows the switch.
               // Only the switch itself toggles (a whole-row tile was too easy
-              // to hit by accident).
-              if (!isGroup) ...[
+              // to hit by accident). A group uses it for its own plan.
+              ...[
                 const SizedBox(width: 12),
                 Column(
                   mainAxisSize: MainAxisSize.min,
@@ -1207,10 +1208,9 @@ class _BudgetCategoryDialogState extends ConsumerState<BudgetCategoryDialog> {
             ],
           ),
           ]),
-          // A group only sums its sub-categories: the unit, price, units,
-          // frequency, one-time and end-date fields would all be ignored, so
-          // they are not shown at all.
-          if (!isGroup) ...[
+          // A group shows the same fields: values entered there make its own
+          // plan, which replaces its sub-categories' plans.
+          ...[
             ..._sec(context, 'Amount', [
             _gap,
             GlassPillSelector<BudgetUnit>(
@@ -1342,8 +1342,6 @@ class _BudgetCategoryDialogState extends ConsumerState<BudgetCategoryDialog> {
             ),
             ]),
           ],
-          // A group has no price fields: its accounts follow the Type row.
-          if (isGroup) ..._sec(context, 'Accounts', accountFields),
           _gap,
           // Parent category: same block style as the sub-categories below. The
           // searchable picker never offers the category itself or anything

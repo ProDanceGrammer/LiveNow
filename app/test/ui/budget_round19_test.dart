@@ -148,10 +148,12 @@ void main() {
       await unmount(tester);
     });
 
-    testWidgets('a group has no one-time switch', (tester) async {
+    testWidgets('a group has a one-time switch for its own plan', (
+      tester,
+    ) async {
       await pump(tester, tab: 'Categories');
       await openCategory(tester, catRent);
-      expect(find.byKey(const ValueKey('category-one-time')), findsNothing);
+      expect(find.byKey(const ValueKey('category-one-time')), findsOneWidget);
       await unmount(tester);
     });
 
@@ -443,6 +445,9 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('tx-col-main')));
       await tester.pump();
       await tester.tap(find.byKey(const ValueKey('tx-col-interact')));
+      await tester.pump();
+      await tester.ensureVisible(find.byKey(const ValueKey('tx-col-balance')));
+      await tester.tap(find.byKey(const ValueKey('tx-col-balance')));
       await tester.pump();
       // Only Counting is left: it cannot be switched off.
       await tester.tap(find.byKey(const ValueKey('tx-col-counting')));

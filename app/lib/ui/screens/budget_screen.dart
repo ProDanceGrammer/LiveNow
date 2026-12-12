@@ -320,7 +320,11 @@ class _OverviewViewState extends ConsumerState<_OverviewView> {
         if (!include || f == null || (f.factBase == 0 && f.planBase == 0)) {
           continue;
         }
-        final entry = _BoardEntry(c, f);
+        final entry = _BoardEntry(
+          c,
+          f,
+          planNotCountedIn: byId[f.planOverriddenBy]?.name,
+        );
         if (hiddenIds.contains(c.id)) {
           hidden.add(entry);
           continue;
@@ -340,19 +344,26 @@ class _OverviewViewState extends ConsumerState<_OverviewView> {
       surplus.sort(byName);
       within.sort(byName);
       hidden.sort(byName);
+      // The total gap (fact - plan, signed) of everything in a board.
+      double gap(List<_BoardEntry> list) => round2(
+        list.fold(0.0, (t, e) => t + e.figures.factBase - e.figures.planBase),
+      );
+      final shortfallGap = gap(shortfall), surplusGap = gap(surplus);
 
       final boards = [
         _BoardColumn(
           columnKey: 'shortfall',
-          semanticTitle: 'Shortfall',
+          semanticTitle: 'Shortfall ${budgetMoney(shortfallGap)} $cur',
           title: const ['Shortfall'],
+          total: '${budgetMoney(shortfallGap)} $cur',
           entries: shortfall,
           onToggleHidden: toggleHidden,
         ),
         _BoardColumn(
           columnKey: 'surplus',
-          semanticTitle: 'Surplus',
+          semanticTitle: 'Surplus ${budgetMoney(surplusGap)} $cur',
           title: const ['Surplus'],
+          total: '${budgetMoney(surplusGap)} $cur',
           entries: surplus,
           onToggleHidden: toggleHidden,
         ),
@@ -676,9 +687,12 @@ class _OverviewViewState extends ConsumerState<_OverviewView> {
 }
 
 class _BoardEntry {
-  const _BoardEntry(this.category, this.figures);
+  const _BoardEntry(this.category, this.figures, {this.planNotCountedIn});
   final BudgetCategory category;
   final CategoryFigures figures;
+
+  /// The parent whose own plan replaces this one (plan shown greyed).
+  final String? planNotCountedIn;
 }
 
 class _Figure extends StatelessWidget {
@@ -815,9 +829,13 @@ class _BoardColumn extends ConsumerWidget {
     required this.entries,
     required this.onToggleHidden,
     this.hiddenGroup = false,
+    this.total,
   });
 
   final String columnKey;
+
+  /// The board's total gap (fact - plan) as text, after the title.
+  final String? total;
 
   /// Hides a category from the boards, or (in the [hiddenGroup]) shows it.
   final void Function(String categoryId) onToggleHidden;
@@ -886,6 +904,7 @@ class _BoardColumn extends ConsumerWidget {
                                     fontWeight: FontWeight.w600,
                                   ),
                                 ),
+                        if (total case final t?) _totalText(t),
                       ],
                     ),
                   ),
@@ -909,6 +928,18 @@ class _BoardColumn extends ConsumerWidget {
       ),
     );
   }
+
+  Widget _totalText(String text) => Padding(
+    padding: const EdgeInsets.only(left: 8),
+    child: Text(
+      text,
+      key: ValueKey('budget-board-total-$columnKey'),
+      style: const TextStyle(
+        fontWeight: FontWeight.w600,
+        fontFeatures: [FontFeature.tabularFigures()],
+      ),
+    ),
+  );
 
   /// Phone: a section header (title + count) and flat rows, each with a 3 px
   /// edge in the board's colour.
@@ -960,6 +991,7 @@ class _BoardColumn extends ConsumerWidget {
                                     fontWeight: FontWeight.w700,
                                   ),
                                 ),
+                        if (total case final t?) _totalText(t),
                       ],
                     ),
                   ),
@@ -1153,6 +1185,7 @@ Widget _boardFigures(_BoardEntry e, TextStyle? style) => FittedBox(
     fact: budgetMoney(e.figures.factBase),
     style: style,
     diffKey: ValueKey('budget-board-diff-${e.category.id}'),
+    planNotCountedIn: e.planNotCountedIn,
   ),
 );
 

@@ -216,9 +216,14 @@ class PlanFactLine extends StatelessWidget {
     this.planKey,
     this.diffKey,
     this.factKey,
+    this.planNotCountedIn,
   });
 
   final String plan;
+
+  /// The parent whose own plan replaces this one: the plan is greyed, with a
+  /// tooltip saying so.
+  final String? planNotCountedIn;
 
   /// Absolute difference between fact and plan, already formatted.
   final String diff;
@@ -241,7 +246,17 @@ class PlanFactLine extends StatelessWidget {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(plan, key: planKey, style: text),
+        if (planNotCountedIn case final parent?)
+          Tooltip(
+            message: 'Not counted: planned in $parent',
+            child: Text(
+              plan,
+              key: planKey,
+              style: text.copyWith(color: c.withValues(alpha: c.a * 0.5)),
+            ),
+          )
+        else
+          Text(plan, key: planKey, style: text),
         icon(Param.plan),
         Text(
           diff,

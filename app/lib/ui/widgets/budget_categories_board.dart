@@ -4,6 +4,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/legacy.dart' show StateController;
 
 import '../../data/database.dart';
 import '../../domain/budget_category_view.dart';
@@ -224,8 +225,14 @@ class _BudgetCategoriesBoardState extends ConsumerState<BudgetCategoriesBoard>
     });
   }
 
+  /// While searching, folding goes to its own set (each search starts open).
+  StateController<Set<String>> _foldedSet() =>
+      ref.read(budgetCategoryQueryProvider).trim().isEmpty
+      ? ref.read(budgetCategoryCollapsedProvider.notifier)
+      : ref.read(budgetCategorySearchCollapsedProvider.notifier);
+
   void _toggle(String id) {
-    final n = ref.read(budgetCategoryCollapsedProvider.notifier);
+    final n = _foldedSet();
     final next = {...n.state};
     if (!next.remove(id)) next.add(id);
     n.state = next;
@@ -297,14 +304,14 @@ class _BudgetCategoriesBoardState extends ConsumerState<BudgetCategoriesBoard>
   }
 
   /// Opens or folds the whole hierarchy: everything, only the parents (level
-  /// 1) or 2-4 levels. Off in Flat mode and while searching (a search ignores
-  /// folding anyway).
+  /// 1) or 2-4 levels. Off in Flat mode; while searching it folds the search
+  /// results only.
   Widget _levelButtons(bool flat) {
-    final searching = ref.watch(budgetCategoryQueryProvider).isNotEmpty;
-    final enabled = !flat && !searching;
+    ref.watch(budgetCategoryQueryProvider);
+    final enabled = !flat;
     void apply(int? level) {
       final cats = ref.read(budgetViewProvider).value?.categories ?? const [];
-      ref.read(budgetCategoryCollapsedProvider.notifier).state =
+      _foldedSet().state =
           collapsedForLevel([
             for (final c in cats) CategoryInfo(c.id, c.name, c.parentId),
           ], level);
@@ -703,6 +710,19 @@ class _CategoryBoardRow extends StatelessWidget {
       ),
     );
 
+    // A plan replaced by a parent's own plan: shown greyed, not counted.
+    final notCountedIn = vm.planNotCountedIn;
+    final planStyle = notCountedIn == null
+        ? base
+        : base.copyWith(color: scheme.onSurface.withValues(alpha: 0.4));
+    Widget planText(Widget child) => notCountedIn == null
+        ? child
+        : Tooltip(
+            key: ValueKey('cat-plan-not-counted-${vm.id}'),
+            message: 'Not counted: planned in $notCountedIn',
+            child: child,
+          );
+
     Widget figures;
     if (phone) {
       // Each figure: its icon on the left, the number, then the currency code
@@ -721,7 +741,7 @@ class _CategoryBoardRow extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
-          line(Param.plan, vm.planText, base),
+          planText(line(Param.plan, vm.planText, planStyle)),
           line(
             Param.actual,
             vm.factText,
@@ -738,7 +758,9 @@ class _CategoryBoardRow extends StatelessWidget {
         children: [
           SizedBox(
             width: _kPlanW,
-            child: Text(vm.planText, textAlign: TextAlign.right, style: base),
+            child: planText(
+              Text(vm.planText, textAlign: TextAlign.right, style: planStyle),
+            ),
           ),
           SizedBox(
             width: _kFactW,

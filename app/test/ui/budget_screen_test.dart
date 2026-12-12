@@ -237,6 +237,17 @@ void main() {
     expect(inBoard('surplus', 'Gift'), findsOneWidget);
     expect(find.text('Shortfall'), findsOneWidget);
     expect(find.text('Surplus'), findsOneWidget);
+    // Each board's total gap: Food -50 vs -30 => -20; Rent +300, Gift +20.
+    String total(String board) => tester
+        .widget<Text>(find.byKey(ValueKey('budget-board-total-$board')))
+        .data!;
+    expect(total('shortfall'), allOf(contains('20.00'), contains('EUR')));
+    expect(total('shortfall'), isNot(contains('320')));
+    expect(total('surplus'), allOf(contains('320.00'), contains('EUR')));
+    expect(
+      find.byKey(const ValueKey('budget-board-total-within')),
+      findsNothing,
+    );
     // The gap between plan and fact sits between their icons.
     expect(
       tester

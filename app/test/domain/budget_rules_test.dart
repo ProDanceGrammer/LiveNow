@@ -217,44 +217,138 @@ void main() {
       expect(s.byCategory['a']!.planCost, 0);
     });
 
-    test(
-      'child without own numbers: parent units / active children x price',
-      () {
-        final s = compute([
-          const BudgetCat(id: 'chicken', name: 'Chicken', unitsPerMonth: 9),
+    test('a parent with its own values plans from them; children not counted', () {
+      final s = compute(
+        [
           const BudgetCat(
-            id: 'c5',
-            name: 'Chicken 5',
-            parentId: 'chicken',
-            price: 5,
+            id: 'food',
+            name: 'Food',
+            price: 300,
+            unitsPerMonth: 1,
             accountCountId: 'eur',
           ),
           const BudgetCat(
-            id: 'c7',
-            name: 'Chicken 7',
-            parentId: 'chicken',
-            price: 7,
+            id: 'milk',
+            name: 'Milk',
+            parentId: 'food',
+            price: 50,
+            unitsPerMonth: 1,
             accountCountId: 'eur',
           ),
-          BudgetCat(
-            id: 'c6',
-            name: 'Chicken 6 (old)',
-            parentId: 'chicken',
-            price: 6,
+          const BudgetCat(
+            id: 'bread',
+            name: 'Bread',
+            parentId: 'food',
+            price: 20,
+            unitsPerMonth: 1,
             accountCountId: 'eur',
-            endDate: utc(2026, 1, 1),
           ),
-        ]);
-        // 9 units / 2 active children = 4.5 units each a month.
-        expect(s.byCategory['c5']!.monthlyPlan, 22.5);
-        expect(s.byCategory['c7']!.monthlyPlan, 31.5);
-        expect(s.byCategory['chicken']!.isGroup, isTrue);
-        expect(
-          s.byCategory['chicken']!.planBase,
-          closeTo(-(22.5 + 31.5) * 3, 0.01),
-        );
-      },
-    );
+        ],
+        txs: [
+          BudgetTx(
+            id: 't',
+            categoryId: 'milk',
+            date: utc(2026, 10, 1),
+            unitPrice: 40,
+          ),
+        ],
+      );
+      final food = s.byCategory['food']!;
+      expect(food.isGroup, isTrue);
+      expect(food.monthlyPlan, 300);
+      expect(food.planBase, -900);
+      expect(food.factBase, -40); // still the children's sum
+      expect(food.planOverriddenBy, isNull);
+      // Children keep their own plan for display, flagged as not counted.
+      expect(s.byCategory['milk']!.planBase, -150);
+      expect(s.byCategory['milk']!.planOverriddenBy, 'food');
+      expect(s.byCategory['bread']!.planOverriddenBy, 'food');
+      expect(s.planTotal, -900);
+      expect(s.factTotal, -40);
+    });
+
+    test('nested: the nearest overriding parent wins; plain groups still sum', () {
+      final s = compute([
+        const BudgetCat(id: 'home', name: 'Home'),
+        const BudgetCat(
+          id: 'food',
+          name: 'Food',
+          parentId: 'home',
+          price: 100,
+          unitsPerMonth: 1,
+          accountCountId: 'eur',
+        ),
+        const BudgetCat(id: 'snacks', name: 'Snacks', parentId: 'food'),
+        const BudgetCat(
+          id: 'chips',
+          name: 'Chips',
+          parentId: 'snacks',
+          price: 10,
+          unitsPerMonth: 1,
+          accountCountId: 'eur',
+        ),
+        const BudgetCat(
+          id: 'rent',
+          name: 'Rent',
+          parentId: 'home',
+          price: 500,
+          unitsPerMonth: 1,
+          accountCountId: 'eur',
+        ),
+      ]);
+      expect(s.byCategory['chips']!.planOverriddenBy, 'food');
+      expect(s.byCategory['snacks']!.planOverriddenBy, 'food');
+      expect(s.byCategory['rent']!.planOverriddenBy, isNull);
+      expect(s.byCategory['home']!.planBase, -(100 + 500) * 3);
+      expect(s.planTotal, -1800);
+    });
+
+    test('any own value overrides: a parent with only units plans nothing', () {
+      final s = compute([
+        const BudgetCat(id: 'chicken', name: 'Chicken', unitsPerMonth: 9),
+        const BudgetCat(
+          id: 'c5',
+          name: 'Chicken 5',
+          parentId: 'chicken',
+          price: 5,
+          accountCountId: 'eur',
+        ),
+      ]);
+      // The old "parent units / active children x price" fallback is gone.
+      expect(s.byCategory['c5']!.monthlyPlan, isNull);
+      expect(s.byCategory['c5']!.planOverriddenBy, 'chicken');
+      expect(s.byCategory['chicken']!.planBase, 0);
+    });
+
+    test('a percent may be taken of a parent with its own values', () {
+      final s = compute([
+        const BudgetCat(
+          id: 'work',
+          name: 'Work',
+          isIncome: true,
+          price: 2000,
+          unitsPerMonth: 1,
+          accountCountId: 'eur',
+        ),
+        const BudgetCat(
+          id: 'job',
+          name: 'Job',
+          parentId: 'work',
+          isIncome: true,
+          accountCountId: 'eur',
+        ),
+        const BudgetCat(
+          id: 'tax',
+          name: 'Tax',
+          unit: BudgetUnit.percentPerMonth,
+          percent: 5,
+          countPercentOfId: 'work',
+          accountCountId: 'eur',
+        ),
+      ]);
+      expect(s.byCategory['work']!.planBase, 6000);
+      expect(s.byCategory['tax']!.monthlyPlan, 100);
+    });
 
     test('no account or rate: flagged, never NaN', () {
       final s = compute([

@@ -93,11 +93,14 @@ void main() {
     expect(rows.first.collapsed, isTrue);
   });
 
-  test('search keeps the ancestors of matches and ignores folding', () {
-    final rows = arrange(query: 'milk', collapsed: {'food'});
+  test('search keeps the ancestors of matches; a group folds there too', () {
+    final rows = arrange(query: 'milk');
     expect(ids(rows), ['food', 'milk']);
     expect([for (final r in rows) r.depth], [0, 1]);
     expect(rows.first.collapsed, isFalse);
+    final folded = arrange(query: 'milk', collapsed: {'food'});
+    expect(ids(folded), ['food']);
+    expect(folded.first.collapsed, isTrue);
   });
 
   test('a matching group also shows its children', () {

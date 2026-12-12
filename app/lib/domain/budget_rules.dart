@@ -12,7 +12,11 @@ import 'name_sort.dart' show sortKeyIgnoringEmoji;
 //    period (start of planning .. end date), not "always one month".
 //  * Fact cost is the sum of the transactions' own price x quantity (each
 //    transaction snapshots its price and rates), never the units.
-//  * Child price fallback counts only active children.
+//  * A group (parent) with any plan value of its own (price, percent, units
+//    per month, every N months) is planned from those values like a leaf; its
+//    sub-categories' plans are then shown but not counted. Its fact is still
+//    the sum of its sub-categories. (Replaces the Notion fallback that shared
+//    a parent's units per month among children with only a price.)
 
 /// Average month length used to turn days into months where a whole calendar
 /// month is not available.
@@ -197,9 +201,27 @@ class CategoryFigures {
     this.factBase = 0,
     this.rate,
     this.noRate = false,
+    this.planOverriddenBy,
   });
 
   final bool isGroup;
+
+  /// The nearest parent whose own plan values replace this category's plan:
+  /// [planBase] is still this category's own plan, shown but not counted.
+  final String? planOverriddenBy;
+
+  CategoryFigures withPlanOverriddenBy(String? id) => CategoryFigures(
+    isGroup: isGroup,
+    monthlyPlan: monthlyPlan,
+    planCost: planCost,
+    factCost: factCost,
+    factUnits: factUnits,
+    planBase: planBase,
+    factBase: factBase,
+    rate: rate,
+    noRate: noRate,
+    planOverriddenBy: id,
+  );
 
   /// Planned cost per month in the counting currency (absolute); null for
   /// groups and when nothing in the category lets us derive it.
@@ -369,9 +391,47 @@ class _Calc {
     if (cached != null) return cached;
     // Guard against a corrupt parent cycle while recursing.
     memo[c.id] = const CategoryFigures();
-    final result = _isGroup(c) ? _group(c) : _leaf(c);
+    var result = _isGroup(c) ? _group(c) : _leaf(c);
+    final over = _overridingAncestor(c);
+    if (over != null) result = result.withPlanOverriddenBy(over);
     memo[c.id] = result;
     return result;
+  }
+
+  /// A group that carries plan values of its own: they replace the plans of
+  /// its sub-categories.
+  bool _overrides(BudgetCat c) =>
+      _isGroup(c) &&
+      (_pos(c.price) ?? _pos(c.percent) ?? _pos(c.unitsPerMonth) ??
+              _pos(c.frequencyMonths)) !=
+          null;
+
+  /// The nearest ancestor of [c] whose own plan replaces [c]'s.
+  String? _overridingAncestor(BudgetCat c) {
+    final seen = <String>{c.id};
+    var id = c.parentId;
+    while (id != null && seen.add(id)) {
+      final parent = cats[id];
+      if (parent == null) return null;
+      if (_overrides(parent)) return parent.id;
+      id = parent.parentId;
+    }
+    return null;
+  }
+
+  /// Dates of the transactions of [c] and of every category below it.
+  Iterable<DateTime> _treeDates(BudgetCat c) sync* {
+    final seen = <String>{c.id};
+    final stack = [c.id];
+    while (stack.isNotEmpty) {
+      final id = stack.removeLast();
+      for (final t in txByCat[id] ?? const <BudgetTx>[]) {
+        yield t.date;
+      }
+      for (final k in kids[id] ?? const <BudgetCat>[]) {
+        if (seen.add(k.id)) stack.add(k.id);
+      }
+    }
   }
 
   CategoryFigures _group(BudgetCat c) {
@@ -382,10 +442,51 @@ class _Calc {
       fact += f.factBase;
       noRate = noRate || f.noRate;
     }
+    if (!_overrides(c)) {
+      return CategoryFigures(
+        isGroup: true,
+        planBase: round2(plan),
+        factBase: round2(fact),
+        noRate: noRate,
+      );
+    }
+    // Its own values make the plan; the fact stays the sub-categories' sum.
+    final own = _plan(c, _treeDates(c));
     return CategoryFigures(
       isGroup: true,
-      planBase: round2(plan),
+      monthlyPlan: own.monthly == null ? null : round2(own.monthly!),
+      planCost: own.planCost,
+      planBase: own.planBase,
       factBase: round2(fact),
+      rate: own.rate,
+      noRate: noRate || own.noRate,
+    );
+  }
+
+  /// The plan of [c] from its own values over the planning period; [dates]
+  /// are the transaction dates that set its start of planning.
+  ({double? monthly, double planCost, double planBase, double? rate, bool noRate})
+  _plan(BudgetCat c, Iterable<DateTime> dates) {
+    final monthly = _monthly(c, {});
+    final start = startOfPlanning(dates, p.asOf);
+    final active = activeMonths(start, c.endDate, p.asOf, p.planEnd);
+    final months = c.oneTime ? (active > 0 ? 1.0 : 0.0) : active;
+    final planCost = round2((monthly ?? 0) * months);
+    final rate = _rate(c);
+    var noRate = false;
+    var planBase = 0.0;
+    if (planCost != 0) {
+      if (rate == null) {
+        noRate = true;
+      } else {
+        planBase = planCost / rate;
+      }
+    }
+    return (
+      monthly: monthly,
+      planCost: planCost,
+      planBase: round2(c.isIncome ? planBase : -planBase),
+      rate: rate,
       noRate: noRate,
     );
   }
@@ -415,10 +516,14 @@ class _Calc {
 
   /// Planned cost per month (counting currency, absolute) of a leaf.
   double? _monthly(BudgetCat c, Set<String> seen) {
-    if (_isGroup(c)) return null;
+    if (_isGroup(c) && !_overrides(c)) return null;
     if (c.unit == BudgetUnit.percentPerMonth) {
       final src = cats[c.countPercentOfId];
-      if (src == null || _isGroup(src) || !seen.add(c.id)) return null;
+      if (src == null ||
+          (_isGroup(src) && !_overrides(src)) ||
+          !seen.add(c.id)) {
+        return null;
+      }
       final m = _monthly(src, seen);
       if (m == null) return null;
       final conv = _convert(m, src, c);
@@ -434,16 +539,6 @@ class _Calc {
     if (price != null && units != null) return price * units;
     if (price != null && freq != null) return price / freq;
     if (units != null && freq != null) return units / freq;
-    final parent = cats[c.parentId];
-    if (parent != null) {
-      final pu = _pos(parent.unitsPerMonth);
-      if (pu != null && price != null) {
-        final active = (kids[parent.id] ?? const <BudgetCat>[])
-            .where((k) => k.endDate == null || k.endDate!.isAfter(p.asOf))
-            .length;
-        if (active > 0) return pu / active * price;
-      }
-    }
     return null;
   }
 
@@ -469,14 +564,12 @@ class _Calc {
   }
 
   CategoryFigures _leaf(BudgetCat c) {
-    final monthly = _monthly(c, {});
-    final start = startOfPlanning(
+    final own = _plan(
+      c,
       (txByCat[c.id] ?? const <BudgetTx>[]).map((t) => t.date),
-      p.asOf,
     );
-    final active = activeMonths(start, c.endDate, p.asOf, p.planEnd);
-    final months = c.oneTime ? (active > 0 ? 1.0 : 0.0) : active;
-    final planCost = round2((monthly ?? 0) * months);
+    final monthly = own.monthly;
+    final planCost = own.planCost;
 
     final factCost = round2(_factCost(c, {}));
     var factUnits = 0.0;
@@ -484,16 +577,8 @@ class _Calc {
       factUnits += t.quantity;
     }
 
-    final rate = _rate(c);
-    var noRate = false;
-    var planBase = 0.0;
-    if (planCost != 0) {
-      if (rate == null) {
-        noRate = true;
-      } else {
-        planBase = planCost / rate;
-      }
-    }
+    final rate = own.rate;
+    var noRate = own.noRate;
     var factBase = 0.0;
     if (c.unit == BudgetUnit.percentPerMonth) {
       if (factCost != 0) {
@@ -518,7 +603,7 @@ class _Calc {
       planCost: planCost,
       factCost: factCost,
       factUnits: round3(factUnits),
-      planBase: round2(c.isIncome ? planBase : -planBase),
+      planBase: own.planBase,
       factBase: round2(factBase),
       rate: rate,
       noRate: noRate,

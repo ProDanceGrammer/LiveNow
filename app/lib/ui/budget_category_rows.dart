@@ -27,6 +27,14 @@ final budgetCategoryCollapsedProvider = StateProvider.autoDispose<Set<String>>(
   (ref) => const {},
 );
 
+/// Groups folded WHILE searching: starts empty (all open) for every new
+/// search text, so the folding above is back intact once the search is cleared.
+final budgetCategorySearchCollapsedProvider =
+    StateProvider.autoDispose<Set<String>>((ref) {
+      ref.watch(budgetCategoryQueryProvider);
+      return const {};
+    });
+
 /// The search text.
 final budgetCategoryQueryProvider = StateProvider.autoDispose<String>((ref) => '');
 
@@ -49,6 +57,7 @@ class CategoryRowView {
     required this.noRate,
     required this.urgency,
     required this.unlinked,
+    this.planNotCountedIn,
   });
 
   final BudgetCategory category;
@@ -84,6 +93,10 @@ class CategoryRowView {
   /// That action has no growth direction (white "fill me in").
   final bool unlinked;
 
+  /// The name of the parent whose own plan replaces this one: the plan is
+  /// shown greyed, not counted.
+  final String? planNotCountedIn;
+
   String get id => category.id;
 
   /// How much of the plan is used: fact / plan by size; null without a plan.
@@ -110,7 +123,8 @@ class CategoryRowView {
       other.fact == fact &&
       other.noRate == noRate &&
       other.urgency == urgency &&
-      other.unlinked == unlinked;
+      other.unlinked == unlinked &&
+      other.planNotCountedIn == planNotCountedIn;
 
   @override
   int get hashCode => Object.hash(
@@ -125,6 +139,7 @@ class CategoryRowView {
     factText,
     urgency,
     unlinked,
+    planNotCountedIn,
   );
 }
 
@@ -240,7 +255,9 @@ final budgetCategoryRowsProvider = Provider.autoDispose<CategoryRows?>((ref) {
     urgency: urgency,
     sort: ref.watch(budgetCategorySortProvider),
     query: ref.watch(budgetCategoryQueryProvider),
-    collapsed: ref.watch(budgetCategoryCollapsedProvider),
+    collapsed: ref.watch(budgetCategoryQueryProvider).trim().isEmpty
+        ? ref.watch(budgetCategoryCollapsedProvider)
+        : ref.watch(budgetCategorySearchCollapsedProvider),
     flat: ref.watch(budgetCategoryFlatProvider),
   );
   final byId = view.categoryById;
@@ -272,6 +289,7 @@ final budgetCategoryRowsProvider = Provider.autoDispose<CategoryRows?>((ref) {
           noRate: f?.noRate ?? false,
           urgency: urgency[r.id],
           unlinked: unlinked.contains(r.id),
+          planNotCountedIn: byId[f?.planOverriddenBy]?.name,
         );
       }(),
   ];

@@ -33,6 +33,7 @@ void main() {
   Future<void> pump(
     WidgetTester tester, {
     Size size = const Size(1400, 1000),
+    double? foodPrice,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
@@ -61,7 +62,12 @@ void main() {
             ),
           );
       food = await b.saveCategory(
-        CategoryInput(name: 'Food', accountCountId: acc),
+        CategoryInput(
+          name: 'Food',
+          accountCountId: acc,
+          price: foodPrice,
+          unitsPerMonth: foodPrice == null ? null : 1,
+        ),
       );
       milk = await cat('Milk', 10, 3, food); // 30 / month
       bread = await cat('Bread', 5, 2, food); // 10 / month
@@ -206,6 +212,52 @@ void main() {
     expect(row(milk), findsOneWidget);
     expect(row(rent), findsNothing);
     expect(row(bread), findsNothing);
+    await unmount(tester);
+  });
+
+  testWidgets('a group folds and unfolds while searching; the search folding '
+      'is its own', (tester) async {
+    await pump(tester);
+    await tester.enterText(
+      find.byKey(const ValueKey('budget-categories-search')),
+      'food',
+    );
+    await settle(tester, 600);
+    expect(row(milk), findsOneWidget); // a matching group shows its children
+    await tester.tap(find.byKey(ValueKey('budget-cat-toggle-$food')));
+    await settle(tester);
+    expect(row(milk), findsNothing);
+    expect(row(food), findsOneWidget);
+    await tester.tap(find.byKey(ValueKey('budget-cat-toggle-$food')));
+    await settle(tester);
+    expect(row(milk), findsOneWidget);
+    // Folded during the search, then cleared: the normal list is still open.
+    await tester.tap(find.byKey(ValueKey('budget-cat-toggle-$food')));
+    await settle(tester);
+    await tester.enterText(
+      find.byKey(const ValueKey('budget-categories-search')),
+      '',
+    );
+    await settle(tester, 600);
+    expect(row(milk), findsOneWidget);
+    expect(row(rent), findsOneWidget);
+    await unmount(tester);
+  });
+
+  testWidgets('a parent with its own plan greys its children\'s plans', (
+    tester,
+  ) async {
+    await pump(tester, foodPrice: 100);
+    expect(
+      find.byKey(ValueKey('cat-plan-not-counted-$milk')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(ValueKey('cat-plan-not-counted-$bread')),
+      findsOneWidget,
+    );
+    expect(find.byKey(ValueKey('cat-plan-not-counted-$food')), findsNothing);
+    expect(find.byKey(ValueKey('cat-plan-not-counted-$rent')), findsNothing);
     await unmount(tester);
   });
 

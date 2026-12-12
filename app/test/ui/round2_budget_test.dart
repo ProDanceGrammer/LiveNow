@@ -443,7 +443,7 @@ void main() {
   // ---- category dialog -----------------------------------------------------------
 
   testWidgets(
-    'a GROUP category hides the ignored fields; Save/Cancel stay visible above the keyboard',
+    'a GROUP category shows its own plan fields; Save/Cancel stay visible above the keyboard',
     (tester) async {
       late BudgetCategory group;
       await pump(
@@ -471,9 +471,11 @@ void main() {
       await settle(tester);
       await tester.pump(const Duration(milliseconds: 400));
 
-      expect(find.text('Unit of measure'), findsNothing);
-      expect(find.byKey(const ValueKey('category-price')), findsNothing);
-      expect(find.byKey(const ValueKey('category-units')), findsNothing);
+      // A parent can carry its own plan values (they replace the children's).
+      expect(find.byKey(const ValueKey('category-group-note')), findsOneWidget);
+      expect(find.text('Unit of measure'), findsOneWidget);
+      expect(find.byKey(const ValueKey('category-price')), findsOneWidget);
+      expect(find.byKey(const ValueKey('category-units')), findsOneWidget);
       // Save and Cancel are on screen, above the keyboard.
       final save = tester.getRect(find.byKey(const ValueKey('category-save')));
       expect(save.bottom, lessThanOrEqualTo(812 - 300));
@@ -483,6 +485,23 @@ void main() {
       final name = tester.getRect(find.byKey(const ValueKey('category-name')));
       expect(name.overlaps(save), isFalse);
       expect(name.overlaps(cancel), isFalse);
+
+      // A price typed on the group is saved on the group.
+      await tester.ensureVisible(find.byKey(const ValueKey('category-price')));
+      await tester.enterText(
+        find.byKey(const ValueKey('category-price')),
+        '300',
+      );
+      await tester.tap(find.byKey(const ValueKey('category-save')));
+      await settle(tester);
+      await tester.pump(const Duration(milliseconds: 400));
+      final saved = await tester.runAsync(
+        () => (db.select(
+          db.budgetCategoriesTable,
+        )..where((t) => t.id.equals(group.id))).getSingle(),
+      );
+      expect(saved!.price, 300);
+      await tester.pump(const Duration(seconds: 6));
       await unmount(tester);
     },
   );

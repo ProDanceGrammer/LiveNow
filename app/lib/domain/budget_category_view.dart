@@ -76,7 +76,8 @@ class CategoryRow {
 /// the SIGNED base-currency totals, compared by size: income and expense alike).
 /// A folded group ([collapsed]) hides its children. A [query] keeps the matching
 /// categories, their ancestors (so the indentation still makes sense) and the
-/// children of a matching group; folding is ignored then.
+/// children of a matching group; [collapsed] still folds groups then (the
+/// caller passes a separate, search-only folded set).
 ///
 /// **Flat** ([flat]): only the categories without children (the ones that hold
 /// transactions), no indentation, ordered by the same keys.
@@ -161,7 +162,7 @@ List<CategoryRow> arrangeCategoryRows({
       if (!seen.add(c.id)) continue;
       if (visible != null && !visible.contains(c.id)) continue;
       final group = hasKids(c.id);
-      final folded = group && visible == null && collapsed.contains(c.id);
+      final folded = group && collapsed.contains(c.id);
       out.add(
         CategoryRow(
           c.id,

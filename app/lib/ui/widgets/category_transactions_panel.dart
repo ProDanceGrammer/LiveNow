@@ -163,6 +163,9 @@ class CategoryTransactionsPanel extends ConsumerWidget {
                       (figures.factBase - figures.planBase).abs(),
                     ),
                     fact: budgetMoney(figures.factBase, sign: true),
+                    planNotCountedIn: view
+                        .categoryById[figures.planOverriddenBy]
+                        ?.name,
                     style: muted,
                     planKey: const ValueKey('category-tx-plan'),
                     diffKey: const ValueKey('category-tx-diff'),
