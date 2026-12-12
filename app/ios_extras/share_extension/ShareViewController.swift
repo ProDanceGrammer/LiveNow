@@ -89,14 +89,21 @@ class ShareViewController: UIViewController {
     }
   }
 
-  /// Opens LiveNow from the extension through the responder chain (the build
-  /// sets APPLICATION_EXTENSION_API_ONLY = NO for this target).
+  /// Opens LiveNow from the extension through the responder chain. An
+  /// extension must be built with APPLICATION_EXTENSION_API_ONLY = YES, where
+  /// `UIApplication.open` is unavailable at compile time, so the call goes
+  /// through the Objective-C runtime (`openURL:options:completionHandler:`).
   private func openHostApp() -> Bool {
     guard let url = URL(string: "livenow-share://incoming") else { return false }
+    let selector = NSSelectorFromString("openURL:options:completionHandler:")
+    typealias OpenFn = @convention(c) (
+      AnyObject, Selector, NSURL, NSDictionary, (@convention(block) (Bool) -> Void)?
+    ) -> Void
     var responder: UIResponder? = self
     while let r = responder {
-      if let app = r as? UIApplication {
-        app.open(url, options: [:], completionHandler: nil)
+      if r is UIApplication, r.responds(to: selector) {
+        let open = unsafeBitCast(r.method(for: selector), to: OpenFn.self)
+        open(r, selector, url as NSURL, NSDictionary(), nil)
         return true
       }
       responder = r.next

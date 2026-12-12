@@ -43,8 +43,9 @@ ext.build_configurations.each do |c|
   s['IPHONEOS_DEPLOYMENT_TARGET'] = '15.5'
   s['TARGETED_DEVICE_FAMILY'] = '1,2'
   s['SKIP_INSTALL'] = 'YES'
-  # The extension opens LiveNow through UIApplication (responder chain).
-  s['APPLICATION_EXTENSION_API_ONLY'] = 'NO'
+  # Xcode refuses an extension built with NO; ShareViewController opens
+  # LiveNow through the Objective-C runtime instead.
+  s['APPLICATION_EXTENSION_API_ONLY'] = 'YES'
   s['LD_RUNPATH_SEARCH_PATHS'] = ['$(inherited)', '@executable_path/Frameworks', '@executable_path/../../Frameworks']
   s['CODE_SIGN_STYLE'] = 'Manual'
   s['CODE_SIGN_IDENTITY'] = ''
