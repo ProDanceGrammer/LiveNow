@@ -1240,8 +1240,11 @@ class _BudgetCategoryDialogState extends ConsumerState<BudgetCategoryDialog> {
                     : TextFormField(
                         key: const ValueKey('category-price'),
                         controller: _price,
-                        decoration: const InputDecoration(
+                        decoration: InputDecoration(
                           labelText: 'Price per unit',
+                          helperText: isGroup
+                              ? 'Empty: the average of the sub-categories\' prices'
+                              : null,
                         ),
                         validator: optionalNumber,
                       ),

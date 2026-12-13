@@ -22,6 +22,24 @@ void main() {
     for (final c in await db.select(db.budgetCategoriesTable).get()) c.id: c,
   };
 
+  test('a parent without a price shows its children\'s average', () async {
+    final id = await budget.saveCategory(
+      const CategoryInput(
+        name: 'Chicken',
+        unit: BudgetUnit.piece,
+        unitsPerMonth: 9,
+        frequencyMonths: 3,
+      ),
+    );
+    final c = (await all())[id]!;
+    expect(
+      categoryLine(c, averagePrice: 6.5),
+      'avg 6.5 × 9 per piece each 3 months',
+    );
+    // No average known: no amount, as before.
+    expect(categoryLine(c), 'each 3 months');
+  });
+
   test('a % category names its source with the source\'s own data', () async {
     final salary = await budget.saveCategory(
       CategoryInput(

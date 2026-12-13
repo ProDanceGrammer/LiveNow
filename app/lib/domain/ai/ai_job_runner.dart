@@ -1485,7 +1485,9 @@ class AiJobRunner {
         }
       }
       if (reuse == null) {
-        reuse = await _budget.saveCategory(CategoryInput(name: raw.trim(), parentId: parent));
+        reuse = await _budget.saveCategory(
+          CategoryInput(name: withSafeIcon(raw.trim()), parentId: parent),
+        );
         created.add(reuse);
       }
       parent = reuse;

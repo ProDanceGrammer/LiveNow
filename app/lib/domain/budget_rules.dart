@@ -17,6 +17,9 @@ import 'name_sort.dart' show sortKeyIgnoringEmoji;
 //    sub-categories' plans are then shown but not counted. Its fact is still
 //    the sum of its sub-categories. (Replaces the Notion fallback that shared
 //    a parent's units per month among children with only a price.)
+//    A planning group without a price of its own uses the plain average of
+//    its DIRECT sub-categories' prices (a sub-group: its own price or its
+//    own average), each in the group's counting currency.
 
 /// Average month length used to turn days into months where a whole calendar
 /// month is not available.
@@ -202,9 +205,14 @@ class CategoryFigures {
     this.rate,
     this.noRate = false,
     this.planOverriddenBy,
+    this.averagePrice,
   });
 
   final bool isGroup;
+
+  /// A planning group without a price of its own: the average of its
+  /// sub-categories' prices that its plan uses (counting currency).
+  final double? averagePrice;
 
   /// The nearest parent whose own plan values replace this category's plan:
   /// [planBase] is still this category's own plan, shown but not counted.
@@ -221,6 +229,7 @@ class CategoryFigures {
     rate: rate,
     noRate: noRate,
     planOverriddenBy: id,
+    averagePrice: averagePrice,
   );
 
   /// Planned cost per month in the counting currency (absolute); null for
@@ -460,7 +469,31 @@ class _Calc {
       factBase: round2(fact),
       rate: own.rate,
       noRate: noRate || own.noRate,
+      averagePrice: _pos(c.price) == null && c.unit != BudgetUnit.percentPerMonth
+          ? _priceOf(c, {})
+          : null,
     );
+  }
+
+  /// The price [c]'s own plan uses: its own price, else (a group) the plain
+  /// average of its direct sub-categories' prices, each converted into
+  /// [c]'s counting currency. Percent sub-categories have no price; a
+  /// sub-category without one (or without a rate to convert) is skipped.
+  double? _priceOf(BudgetCat c, Set<String> seen) {
+    final own = _pos(c.price);
+    if (own != null || !_isGroup(c) || !seen.add(c.id)) return own;
+    var sum = 0.0;
+    var n = 0;
+    for (final k in kids[c.id]!) {
+      if (k.unit == BudgetUnit.percentPerMonth) continue;
+      final price = _priceOf(k, seen);
+      if (price == null) continue;
+      final conv = _convert(price, k, c);
+      if (conv == null) continue;
+      sum += conv;
+      n++;
+    }
+    return n == 0 ? null : sum / n;
   }
 
   /// The plan of [c] from its own values over the planning period; [dates]
@@ -530,7 +563,7 @@ class _Calc {
       if (conv == null) return null;
       return conv * (c.percent ?? 0) / 100;
     }
-    final price = _pos(c.price);
+    final price = _isGroup(c) ? _priceOf(c, {}) : _pos(c.price);
     final units = _pos(c.unitsPerMonth);
     final freq = _pos(c.frequencyMonths);
     if (price != null && units != null && freq != null) {

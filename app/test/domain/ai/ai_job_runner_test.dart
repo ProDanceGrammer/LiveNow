@@ -842,7 +842,8 @@ void main() {
       final cats = await env.db.select(env.db.budgetCategoriesTable).get();
       final top = cats.singleWhere((c) => c.name.contains('Нова верхня'));
       expect(top.parentId, isNull, reason: 'no parent');
-      final sauces = cats.singleWhere((c) => c.name == 'Соуси');
+      // A new parent gets an icon from its name too.
+      final sauces = cats.singleWhere((c) => c.name == '🥫 Соуси');
       expect(sauces.parentId, env.groupFood, reason: 'the new parent went where it was put');
       final ketchup = cats.singleWhere((c) => c.name.contains('Кетчуп'));
       expect(ketchup.parentId, sauces.id);

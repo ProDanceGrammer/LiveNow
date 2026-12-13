@@ -5,6 +5,7 @@ import '../../data/database.dart';
 import '../budget_rules.dart';
 import '../budget_service.dart';
 import 'alias_source.dart';
+import 'category_icon_words.dart';
 
 /// Is [leaf] the price of [paid]? A weighed line's unit price is its amount
 /// divided by the weight, so cent rounding moves it a little (`30.62 / 0.785` is
@@ -474,24 +475,19 @@ double quantityForSpend({
 
 // ---- C11 icons ------------------------------------------------------------------
 
-/// Long-established emoji (Unicode <= 9, single code point, no variation
-/// selector) that every platform and the Notion API accept.
-const kSafeCategoryIcons = <String>{
+/// Established single-code-point emoji (no variation selector) that every
+/// platform and the Notion API accept: the hand-picked ones plus every emoji
+/// of the product word list (`category_icon_words.dart`).
+final kSafeCategoryIcons = <String>{
   '🛒', '🍎', '🍏', '🍌', '🍇', '🍓', '🍋', '🍅', '🥕', '🥔', '🌽', '🥦',
   '🥬', '🍞', '🥖', '🧀', '🥚', '🥛', '🍗', '🥩', '🐟', '🍝', '🍚', '🍯',
   '🍫', '🍬', '🍪', '🍿', '☕', '🍵', '🍺', '🍷', '🧃', '💧', '🧴', '🧼',
   '🧽', '🧻', '🪥', '💊', '👕', '👟', '🎁', '🏠', '🚗', '⚽', '📚', '🔧',
   '💡', '🐶', '🐱', '👶', '💰', '🍽', '🍕', '🍔', '🌿', '🍄', '🥜', '🥫',
+  ...kCategoryIconWords.values,
 };
 
 const _fallbackIcon = '🛒';
-
-const _iconKeywords = <String, String>{
-  'яблук': '🍎', 'банан': '🍌', 'морк': '🥕', 'карто': '🥔', 'хліб': '🍞',
-  'подар': '🎁', 'сир': '🧀', 'яйц': '🥚', 'молок': '🥛', "м'яс": '🥩', 'риб': '🐟',
-  'макарон': '🍝', 'кав': '☕', 'чай': '🍵', 'мило': '🧼', 'дезодорант': '🧴',
-  'зубн': '🪥', 'папір': '🧻', 'ліки': '💊', 'зелен': '🌿', 'гриб': '🍄',
-};
 
 final _leadingIconRe = RegExp(r'^([^\p{L}\p{N}\s]+)\s+', unicode: true);
 
@@ -511,15 +507,8 @@ String withSafeIcon(String name, {String? preferred}) {
   final own = leadingIconOf(name);
   if (own != null && isSafeIcon(own)) return name;
   final bare = own == null ? name.trim() : name.substring(own.length).trim();
-  var icon = preferred != null && isSafeIcon(preferred) ? preferred : null;
-  if (icon == null) {
-    final folded = normalizeReceiptText(bare);
-    for (final e in _iconKeywords.entries) {
-      if (folded.contains(e.key)) {
-        icon = e.value;
-        break;
-      }
-    }
-  }
+  final icon = preferred != null && isSafeIcon(preferred)
+      ? preferred
+      : iconForFoldedName(normalizeReceiptText(bare));
   return '${icon ?? _fallbackIcon} $bare';
 }

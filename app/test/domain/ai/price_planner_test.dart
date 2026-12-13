@@ -209,6 +209,24 @@ void main() {
     expect(isSafeIcon('🫠'), isFalse);
   });
 
+  test('C11 icon words: Ukrainian, Russian, Turkish, English; longest key wins', () {
+    expect(withSafeIcon('Апельсини'), '🍊 Апельсини');
+    expect(withSafeIcon('PORTAKAL'), '🍊 PORTAKAL');
+    expect(withSafeIcon('Мандарины'), '🍊 Мандарины');
+    expect(withSafeIcon('Oranges'), '🍊 Oranges');
+    expect(withSafeIcon('Кава зернова'), '☕ Кава зернова');
+    expect(withSafeIcon('Кавун'), '🍉 Кавун'); // not coffee
+    expect(withSafeIcon('Сироп'), '🍯 Сироп'); // not cheese
+    expect(withSafeIcon('Мед'), '🍯 Мед');
+    expect(withSafeIcon('Медичні послуги'), '🛒 Медичні послуги'); // whole word only
+    expect(withSafeIcon('Eggplant'), '🍆 Eggplant');
+    expect(withSafeIcon('SÜT 1L'), '🥛 SÜT 1L');
+    expect(withSafeIcon('KIRMIZI BİBER'), '🫑 KIRMIZI BİBER');
+    expect(withSafeIcon('Мʼясо'), '🥩 Мʼясо');
+    // Every emoji of the word list is safe, so a re-planned name keeps it.
+    expect(withSafeIcon('🍊 Апельсини'), '🍊 Апельсини');
+  });
+
   test('a one-off at the TOP level, any price reused, and the same request twice creates it once', () async {
     final first = await planner.planOneOff(
       name: 'Подарунки (для рідних)',

@@ -170,16 +170,23 @@ BudgetCategory? percentSourceOf(
 ({String? amount, String? each, String? until}) _lineBits(
   BudgetCategory c, {
   BudgetCategory? percentOf,
+  double? averagePrice,
 }) {
   final unit = BudgetUnit.fromDb(c.unit);
   final units = c.unitsPerMonth;
-  final String? amount = unit == BudgetUnit.percentPerMonth
-      ? (c.percent == null ? null : '${budgetNumber(c.percent!)}%')
+  // A planning parent without a price shows the average of its children's.
+  final price = c.price == null && averagePrice != null
+      ? 'avg ${budgetNumber(averagePrice)}'
       : c.price == null
       ? null
-      : units != null && units > 0
-      ? '${budgetNumber(c.price!)} × ${budgetNumber(units)}'
       : budgetNumber(c.price!);
+  final String? amount = unit == BudgetUnit.percentPerMonth
+      ? (c.percent == null ? null : '${budgetNumber(c.percent!)}%')
+      : price == null
+      ? null
+      : units != null && units > 0
+      ? '$price × ${budgetNumber(units)}'
+      : price;
   final unitName = switch (unit) {
     BudgetUnit.piece => 'piece',
     BudgetUnit.kilogram => 'kg/lt',
@@ -210,8 +217,9 @@ BudgetCategory? percentSourceOf(
 ({String? amount, String? schedule}) categoryLineParts(
   BudgetCategory c, {
   BudgetCategory? percentOf,
+  double? averagePrice,
 }) {
-  final b = _lineBits(c, percentOf: percentOf);
+  final b = _lineBits(c, percentOf: percentOf, averagePrice: averagePrice);
   final schedule = [?b.each, ?b.until].join(' · ');
   return (amount: b.amount, schedule: schedule.isEmpty ? null : schedule);
 }
@@ -221,9 +229,14 @@ BudgetCategory? percentSourceOf(
 /// `12.5 × 4 per kg/lt each 2 months` (`× units` only when units per month
 /// is above 0; `each 1 month` in the singular), then `· until 27-07-2026`.
 /// Null when the category has none of these data. A `% per month` category
-/// given its [percentOf] source adds `of <source> (<source's data>)`.
-String? categoryLine(BudgetCategory c, {BudgetCategory? percentOf}) {
-  final b = _lineBits(c, percentOf: percentOf);
+/// given its [percentOf] source adds `of <source> (<source's data>)`. A
+/// parent planned from the [averagePrice] of its children shows `avg 12.5`.
+String? categoryLine(
+  BudgetCategory c, {
+  BudgetCategory? percentOf,
+  double? averagePrice,
+}) {
+  final b = _lineBits(c, percentOf: percentOf, averagePrice: averagePrice);
   final text = [?b.amount, ?b.each].join(' ');
   final withEnd = [if (text.isNotEmpty) text, ?b.until].join(' · ');
   return withEnd.isEmpty ? null : withEnd;
@@ -274,11 +287,16 @@ final budgetCategoryRowsProvider = Provider.autoDispose<CategoryRows?>((ref) {
           depth: r.depth,
           hasChildren: r.hasChildren,
           collapsed: r.collapsed,
-          subline: categoryLine(c, percentOf: percentSourceOf(c, byId)),
+          subline: categoryLine(
+            c,
+            percentOf: percentSourceOf(c, byId),
+            averagePrice: f?.averagePrice,
+          ),
           schedule: categoryLineParts(c).schedule,
           amountLine: categoryLineParts(
             c,
             percentOf: percentSourceOf(c, byId),
+            averagePrice: f?.averagePrice,
           ).amount,
           accountName: account?.name,
           accountIcon: account?.icon,

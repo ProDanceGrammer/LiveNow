@@ -303,9 +303,15 @@ void main() {
       expect(s.planTotal, -1800);
     });
 
-    test('any own value overrides: a parent with only units plans nothing', () {
+    test('a parent with units but no price uses its children\'s average price', () {
       final s = compute([
-        const BudgetCat(id: 'chicken', name: 'Chicken', unitsPerMonth: 9),
+        const BudgetCat(
+          id: 'chicken',
+          name: 'Chicken',
+          unitsPerMonth: 9,
+          frequencyMonths: 3,
+          accountCountId: 'eur',
+        ),
         const BudgetCat(
           id: 'c5',
           name: 'Chicken 5',
@@ -313,11 +319,101 @@ void main() {
           price: 5,
           accountCountId: 'eur',
         ),
+        // 280 TRY = 7 EUR in the parent's currency.
+        const BudgetCat(
+          id: 'c7',
+          name: 'Chicken 7',
+          parentId: 'chicken',
+          price: 280,
+          accountCountId: 'tl',
+        ),
+        // Skipped: no price, and a percent child has none.
+        const BudgetCat(
+          id: 'none',
+          name: 'No price',
+          parentId: 'chicken',
+          accountCountId: 'eur',
+        ),
+        const BudgetCat(
+          id: 'pct',
+          name: 'Percent',
+          parentId: 'chicken',
+          unit: BudgetUnit.percentPerMonth,
+          percent: 50,
+          countPercentOfId: 'c5',
+          accountCountId: 'eur',
+        ),
       ]);
-      // The old "parent units / active children x price" fallback is gone.
+      final chicken = s.byCategory['chicken']!;
+      expect(chicken.averagePrice, 6);
+      expect(chicken.monthlyPlan, 6 * 9 / 3);
+      expect(chicken.planBase, -54);
+      // The children keep no plan of their own (a price alone gives none).
       expect(s.byCategory['c5']!.monthlyPlan, isNull);
       expect(s.byCategory['c5']!.planOverriddenBy, 'chicken');
-      expect(s.byCategory['chicken']!.planBase, 0);
+      expect(s.planTotal, -54);
+    });
+
+    test('the average takes a sub-group\'s own average; own price wins', () {
+      final s = compute([
+        const BudgetCat(
+          id: 'food',
+          name: 'Food',
+          unitsPerMonth: 2,
+          accountCountId: 'eur',
+        ),
+        const BudgetCat(
+          id: 'fruit',
+          name: 'Fruit',
+          parentId: 'food',
+          accountCountId: 'eur',
+        ),
+        const BudgetCat(
+          id: 'apple',
+          name: 'Apple',
+          parentId: 'fruit',
+          price: 2,
+          accountCountId: 'eur',
+        ),
+        const BudgetCat(
+          id: 'pear',
+          name: 'Pear',
+          parentId: 'fruit',
+          price: 4,
+          accountCountId: 'eur',
+        ),
+        const BudgetCat(
+          id: 'bread',
+          name: 'Bread',
+          parentId: 'food',
+          price: 9,
+          accountCountId: 'eur',
+        ),
+      ]);
+      // (avg(2, 4) + 9) / 2 = 6, x 2 units.
+      expect(s.byCategory['food']!.averagePrice, 6);
+      expect(s.byCategory['food']!.monthlyPlan, 12);
+      // A plain sub-group (no values) shows no average.
+      expect(s.byCategory['fruit']!.averagePrice, isNull);
+
+      final own = compute([
+        const BudgetCat(
+          id: 'food',
+          name: 'Food',
+          price: 100,
+          unitsPerMonth: 2,
+          accountCountId: 'eur',
+        ),
+        const BudgetCat(
+          id: 'bread',
+          name: 'Bread',
+          parentId: 'food',
+          price: 9,
+          accountCountId: 'eur',
+        ),
+      ]);
+      expect(own.byCategory['food']!.averagePrice, isNull);
+      expect(own.byCategory['food']!.monthlyPlan, 200);
     });
 
     test('a percent may be taken of a parent with its own values', () {
